@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Shield around a reptile eye with a slit pupil (same mark as the in-app CrocoMark). 108dp canvas, mark inside the safe zone. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:pathData="M54,28.24 L76.4,36.08 L76.4,54 C76.4,67.44 65.2,76.4 54,80.32 C42.8,76.4 31.6,67.44 31.6,54 L31.6,36.08 Z"
+        android:strokeColor="#4ADE80"
+        android:strokeWidth="3.92"
+        android:strokeLineJoin="round" />
+    <path
+        android:pathData="M40,54 Q54,41.12 68,54 Q54,66.88 40,54 Z"
+        android:fillColor="#384ADE80"
+        android:strokeColor="#4ADE80"
+        android:strokeWidth="2.8"
+        android:strokeLineJoin="round" />
+    <path
+        android:pathData="M51.9,49.94 A2.1,2.1 0 0 1 56.1,49.94 L56.1,58.06 A2.1,2.1 0 0 1 51.9,58.06 Z"
+        android:fillColor="#4ADE80" />
+</vector>

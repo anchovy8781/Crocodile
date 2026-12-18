@@ -1,0 +1,38 @@
+# Flutter / Dart
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.packages
+.pub-cache/
+.pub/
+build/
+coverage/
+pubspec.lock.bak
+
+# IDE
+.idea/
+*.iml
+.vscode/
+
+# Android
+android/.gradle/
+android/captures/
+android/local.properties
+android/gradle-wrapper.jar
+android/app/debug/
+android/app/profile/
+android/app/release/
+**/*.class
+
+# Signing material - never commit
+*.jks
+*.keystore
+android/key.properties
+key.properties
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Build outputs collected by tool/build_android.sh
+dist/

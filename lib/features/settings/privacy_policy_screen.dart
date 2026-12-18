@@ -1,0 +1,110 @@
+import 'package:flutter/material.dart';
+
+import '../../core/theme/app_colors.dart';
+
+/// In-app privacy policy.
+///
+/// The text describes the design commitments of the app. It is a DRAFT until
+/// step 11, when it is compared against what the finished app really does.
+class PrivacyPolicyScreen extends StatelessWidget {
+  const PrivacyPolicyScreen({super.key});
+
+  static const String draftNotice =
+      '개발 중인 버전의 초안입니다. 출시 전에 실제 동작과 대조하여 확정합니다.';
+
+  static const List<({String title, String body})> _sections = [
+    (
+      title: '수집하지 않는 정보',
+      body: 'Crocodile HTTPS에는 계정 가입이 없습니다. 개인정보와 방문 도메인 '
+          '기록(DNS 조회 기록)을 수집·저장·판매하지 않으며, 광고·분석 SDK를 '
+          '포함하지 않습니다.',
+    ),
+    (
+      title: 'DNS 질의 처리',
+      body: 'VPN이 켜져 있는 동안 기기의 DNS 질의만 처리합니다. 질의는 사용자가 '
+          '선택한 DoH 또는 DoT 서버로 암호화되어 전달되며, 해당 서버 운영자의 '
+          '개인정보 처리방침이 적용됩니다. HTTPS 트래픽을 복호화하거나 다른 '
+          '앱의 통신 내용을 가로채지 않습니다.',
+    ),
+    (
+      title: '기기에 저장되는 정보',
+      body: '설정, 사용자 지정 DNS 서버, 직접 입력한 차단·허용 도메인, 가져온 '
+          '차단 목록(도메인 목록과 가져온 시각)만 기기 안에 저장됩니다. 목록을 '
+          '내려받은 주소는 저장하지 않습니다. 요청 수·차단 수·응답시간 같은 통계는 '
+          '보호가 켜져 있는 동안 메모리에만 있으며 저장하지 않고, 연결을 끊으면 '
+          '사라집니다. 앱을 삭제하면 저장된 정보가 모두 삭제됩니다.',
+    ),
+    (
+      title: '최근 차단한 도메인',
+      body: '기본은 꺼져 있습니다. 직접 켠 경우에만 최근 차단한 도메인 50개를 '
+          '메모리에 보관해 통계 화면에 보여 줍니다. 파일로 저장하거나 외부로 '
+          '보내지 않으며, 끄거나 연결을 끊으면 지워집니다. 로그에는 도메인 '
+          '이름을 남기지 않습니다.',
+    ),
+    (
+      title: '네트워크 전송',
+      body: '사용자 동의 없이 데이터를 전송하지 않습니다. 다음 두 경우에만 직접 '
+          '요청한 통신을 합니다. (1) 차단 목록 "가져오기"를 누르면 입력한 https '
+          '주소에서 목록 파일을 내려받습니다. 이 주소의 조회도 암호화 DNS로 '
+          '처리되며, 자동으로 다시 내려받지 않습니다. (2) DNS 서버 "측정"을 '
+          '누르면 해당 서버에 example.com 질의를 몇 번 보냅니다. 두 경우 모두 '
+          '사용자를 식별하는 정보는 보내지 않습니다.',
+    ),
+    (
+      title: '사용하는 권한',
+      body: 'VPN 연결(Android VpnService), 인터넷, 네트워크 상태 확인, 보호 중임을 '
+          '알리는 상시 알림(포그라운드 서비스)과 알림 표시 권한. 알림 권한을 '
+          '허용하지 않아도 보호 기능은 동작합니다. DNS 보호 목적 외에는 '
+          '사용하지 않습니다.',
+    ),
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    final textTheme = Theme.of(context).textTheme;
+
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('개인정보 처리방침'),
+        scrolledUnderElevation: 0,
+      ),
+      body: ListView(
+        padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
+        children: [
+          DecoratedBox(
+            decoration: BoxDecoration(
+              color: AppColors.surface,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: AppColors.warning.withValues(alpha: 0.5)),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Text(
+                draftNotice,
+                style: textTheme.bodySmall?.copyWith(color: AppColors.warning),
+              ),
+            ),
+          ),
+          for (final section in _sections) ...[
+            const SizedBox(height: 24),
+            Text(
+              section.title,
+              style: textTheme.titleSmall?.copyWith(
+                color: AppColors.accent,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              section.body,
+              style: textTheme.bodyMedium?.copyWith(
+                color: AppColors.textSecondary,
+                height: 1.55,
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}

@@ -1,0 +1,56 @@
+# Builds the Android debug APK and release AAB on GitHub's runners (which have the Android SDK).
+#
+# The artifacts are signed with the DEBUG key (no upload key is stored in CI), so they are for
+# testing on a device only - not for the Play Store. For a Play build use tool/build_android.sh
+# locally with your own android/key.properties (see README).
+name: build-android
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  engine-tests:
+    name: Kotlin engine tests (pure JVM)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      # tool/test_core.sh takes the Kotlin compiler and JUnit from a Gradle distribution's lib/ folder.
+      - name: Install Gradle distribution
+        run: |
+          curl -fsSL -o /tmp/gradle.zip https://services.gradle.org/distributions/gradle-8.14.3-bin.zip
+          sudo unzip -q /tmp/gradle.zip -d /opt
+      - name: Run engine tests
+        run: tool/test_core.sh
+
+  build:
+    name: Flutter analyze, test, build
+    needs: engine-tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Build (generates android/, analyze, test, debug APK, release AAB)
+        run: tool/build_android.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: crocodile-https-android
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
