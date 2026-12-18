@@ -5,10 +5,12 @@ import android.content.Intent;
 import android.content.Context;
 import android.os.ParcelFileDescriptor;
 import java.net.Socket;
+import java.net.DatagramSocket;
 public class VpnService extends Service {
     public static final String SERVICE_INTERFACE = "android.net.VpnService";
     public static Intent prepare(Context c) { return null; }
     public boolean protect(Socket s) { return true; }
+    public boolean protect(DatagramSocket s) { return true; }
     public void onRevoke() {}
     public class Builder {
         public Builder() {}

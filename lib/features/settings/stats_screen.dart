@@ -164,6 +164,13 @@ class _StatsScreenState extends State<StatsScreen> {
             _StatTile('평균 응답속도', formatLatency(stats.stats.averageLatency)),
             _StatTile('잘못된 형식의 질의', formatCount(stats.stats.malformed)),
             _StatTile('무시한 비-DNS 패킷', formatCount(stats.stats.dropped)),
+            if (stats.stats.relayUsed) ...[
+              const SectionHeader('접속 우회'),
+              _StatTile('중계한 연결', formatCount(stats.stats.relayConnections)),
+              _StatTile('첫 패킷을 나눠 보낸 연결', formatCount(stats.stats.relaySplits)),
+              _StatTile('연결하지 못한 횟수', formatCount(stats.stats.relayFailures)),
+              _StatTile('지금 열린 연결', formatCount(stats.stats.relayActive)),
+            ],
             const SectionHeader('DNS 서버'),
             for (final h in stats.servers)
               ListTile(

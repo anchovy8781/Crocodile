@@ -50,9 +50,20 @@ keytool -genkeypair -alias doh -keyalg EC -groupname secp256r1 \
   -storepass crocodile-test -keypass crocodile-test >/dev/null 2>&1
 
 echo "== compile tests"
-kc -cp "$OUT/main:$LIBS:$JUNIT" -jvm-target 17 -d "$OUT/test" $(find "$SRC_TEST" -name '*.kt')
+kc -cp "$OUT/main:$LIBS:$JUNIT" -Xfriend-paths="$OUT/main" -jvm-target 17 -d "$OUT/test" $(find "$SRC_TEST" -name '*.kt')
+
+# Helper for the tests that run against the real Linux TCP/IP stack (TUN device in a network namespace).
+# It is only built when gcc exists; without it (or without root/sudo, /dev/net/tun) those tests are skipped.
+TUN_BRIDGE=""
+if command -v gcc >/dev/null 2>&1; then
+  echo "== build TUN test helper"
+  gcc -O2 -Wall -Wextra -o "$OUT/tun_bridge" "$ROOT/tool/tests/tun_bridge.c" && TUN_BRIDGE="$OUT/tun_bridge"
+fi
 
 CLASSES=$(cd "$OUT/test" && find . -name '*Test.class' | sed 's|^\./||; s|\.class$||; s|/|.|g' | sort | tr '\n' ' ')
+CLASSES="${TEST_CLASSES:-$CLASSES}"   # TEST_CLASSES="a.b.FooTest c.d.BarTest" runs only those
 echo "== run: $CLASSES"
 java -Dcrocodile.test.keystore="$OUT/certs/server.p12" -Dcrocodile.test.keystore.password=crocodile-test \
+  -Dcrocodile.test.tunbridge="$TUN_BRIDGE" -Dcrocodile.test.kernelclient="$ROOT/tool/tests/kernel_client.py" \
+  -Dcrocodile.test.sniffer="$ROOT/tool/tests/sniff_segments.py" \
   -cp "$OUT/main:$OUT/test:$LIBS:$JUNIT:$HAMCREST" org.junit.runner.JUnitCore $CLASSES

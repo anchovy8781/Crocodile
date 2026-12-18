@@ -103,6 +103,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 value: settings?.blockIpv6 ?? false,
                 onChanged: canEdit ? (v) => unawaited(_patch({'blockIpv6': v})) : null,
               ),
+              SwitchListTile(
+                secondary: const Icon(Icons.alt_route_rounded),
+                title: const Text('접속 우회 (실험)'),
+                subtitle: const Text(
+                  '통신사가 서버 이름(SNI)을 보고 사이트를 막는 경우를 피합니다. '
+                  '모든 앱의 연결을 이 앱이 대신 이어 주고, 접속 첫 패킷을 나눠 보냅니다. '
+                  '통신을 복호화하지는 않지만 모든 통신이 앱을 거치므로 느려지거나 일부 앱이 '
+                  '안 될 수 있고, 통신사에 따라 효과가 없을 수 있습니다. '
+                  'QUIC(UDP 443)은 막아 브라우저가 일반 HTTPS로 연결하게 합니다. '
+                  '다시 연결하면 적용됩니다.',
+                ),
+                value: settings?.connectionBypass ?? false,
+                onChanged:
+                    canEdit ? (v) => unawaited(_patch({'connectionBypass': v})) : null,
+              ),
               const _PendingTile(
                 icon: Icons.autorenew_rounded,
                 title: 'VPN 자동 연결',

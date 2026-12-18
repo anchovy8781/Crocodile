@@ -55,6 +55,7 @@ object BridgeCodec {
         "blockTrackers" to s.blockTrackers,
         "blockMode" to blockModeName(s.blockMode),
         "blockIpv6" to s.blockIpv6,
+        "connectionBypass" to s.connectionBypass,
         "recentBlockedEnabled" to s.recentBlockedEnabled,
         "userBlock" to s.userBlock,
         "userAllow" to s.userAllow,
@@ -82,6 +83,10 @@ object BridgeCodec {
         "truncated" to (s?.truncatedResponses ?: 0L),
         "overloaded" to (s?.overloaded ?: 0L),
         "averageLatencyMs" to s?.averageLatencyMs,
+        "relayConnections" to (s?.relayConnections ?: 0L),
+        "relayFailures" to (s?.relayFailures ?: 0L),
+        "relaySplits" to (s?.relaySplits ?: 0L),
+        "relayActive" to (s?.relayActive ?: 0L),
     )
 
     fun healthMap(h: ServerHealthSnapshot): Map<String, Any?> = mapOf(
@@ -152,6 +157,7 @@ object BridgeCodec {
         if (patch.containsKey("blockAds")) s = s.copy(blockAds = bool(patch, "blockAds"))
         if (patch.containsKey("blockTrackers")) s = s.copy(blockTrackers = bool(patch, "blockTrackers"))
         if (patch.containsKey("blockIpv6")) s = s.copy(blockIpv6 = bool(patch, "blockIpv6"))
+        if (patch.containsKey("connectionBypass")) s = s.copy(connectionBypass = bool(patch, "connectionBypass"))
         if (patch.containsKey("recentBlockedEnabled")) s = s.copy(recentBlockedEnabled = bool(patch, "recentBlockedEnabled"))
         if (patch.containsKey("blockMode")) {
             s = s.copy(

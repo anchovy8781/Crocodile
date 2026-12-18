@@ -103,7 +103,7 @@ class BridgeCodecTest {
     @Test
     fun settingsMapHasEveryKeyTheFlutterSideReads() {
         val m = BridgeCodec.settingsMap(AppSettings())
-        for (k in listOf("providerId", "preferDot", "providerFailover", "selectedCustomId", "customServers", "blockAds", "blockTrackers", "blockMode", "blockIpv6", "recentBlockedEnabled", "userBlock", "userAllow")) {
+        for (k in listOf("providerId", "preferDot", "providerFailover", "selectedCustomId", "customServers", "blockAds", "blockTrackers", "blockMode", "blockIpv6", "connectionBypass", "recentBlockedEnabled", "userBlock", "userAllow")) {
             assertTrue("missing $k", m.containsKey(k))
         }
         assertEquals("nullIp", m["blockMode"])

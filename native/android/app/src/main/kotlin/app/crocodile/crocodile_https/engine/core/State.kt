@@ -71,6 +71,11 @@ fun interface TunnelVerifier {
     fun verify(): String?
 }
 
+/** Verifies that connections made by this device really travel through the relay. Null means "yes". */
+fun interface RelayProbe {
+    fun probe(): String?
+}
+
 sealed class SelfCheckResult {
     class Passed(val proof: ActiveProof) : SelfCheckResult()
     class Failed(val reason: String) : SelfCheckResult()
@@ -82,6 +87,9 @@ sealed class SelfCheckResult {
  *  2. a real query must succeed end to end over an encrypted upstream.
  */
 class SelfCheck(private val resolver: DnsResolver, private val verifier: TunnelVerifier) {
+    /** Set when the connection bypass is on: a real connection must then also work through the relay. */
+    var relayProbe: RelayProbe? = null
+
     fun run(): SelfCheckResult {
         val tunnelProblem = try {
             verifier.verify()
@@ -92,7 +100,16 @@ class SelfCheck(private val resolver: DnsResolver, private val verifier: TunnelV
         if (tunnelProblem != null) return SelfCheckResult.Failed(tunnelProblem)
         return try {
             val p = resolver.probe()
-            SelfCheckResult.Passed(ActiveProof(p.server.name, p.latencyMs))
+            val relayProblem = relayProbe?.let {
+                try {
+                    it.probe()
+                } catch (e: RuntimeException) {
+                    EngineLog.error("relay probe crashed", e)
+                    "접속 우회 경로를 확인하지 못했습니다."
+                }
+            }
+            if (relayProblem != null) SelfCheckResult.Failed(relayProblem)
+            else SelfCheckResult.Passed(ActiveProof(p.server.name, p.latencyMs))
         } catch (e: IOException) {
             EngineLog.warn("self-check upstream probe failed: ${e.javaClass.simpleName}")
             SelfCheckResult.Failed("암호화된 DNS 서버에 연결하지 못했습니다. 네트워크를 확인해 주세요.")

@@ -1,0 +1,672 @@
+package app.crocodile.crocodile_https.engine.relay
+
+import app.crocodile.crocodile_https.engine.core.EngineLog
+import app.crocodile.crocodile_https.engine.core.EngineStats
+import app.crocodile.crocodile_https.engine.net.IpPacket
+import app.crocodile.crocodile_https.engine.net.IpPackets
+import app.crocodile.crocodile_https.engine.net.PacketSink
+import app.crocodile.crocodile_https.engine.net.TcpSegment
+import java.io.IOException
+import java.nio.ByteBuffer
+import java.nio.channels.SelectionKey
+import java.nio.channels.Selector
+import java.nio.channels.SocketChannel
+import java.security.SecureRandom
+
+internal enum class FlowState { CONNECTING, SYN_RCVD, ESTABLISHED, CLOSED }
+
+internal enum class HelloPhase { WAITING, COLLECTING, DONE }
+
+internal data class FlowKey(
+    val version: Int,
+    val client: ByteBuffer,
+    val clientPort: Int,
+    val server: ByteBuffer,
+    val serverPort: Int,
+)
+
+/** Payload that arrived ahead of the expected sequence number. */
+internal class Pending(val seq: Long, val data: ByteArray)
+
+/** One relayed TCP connection: the app's side (a user-space TCP endpoint) and the real connection to the server. */
+internal class TcpFlow(
+    val key: FlowKey,
+    val version: Int,
+    val clientAddr: ByteArray,
+    val serverAddr: ByteArray,
+    val clientPort: Int,
+    val serverPort: Int,
+    val channel: SocketChannel,
+    val createdAt: Long,
+) {
+    var selectionKey: SelectionKey? = null
+    var state = FlowState.CONNECTING
+    var lastActive = createdAt
+
+    // app -> server
+    var rcvNxt = 0L
+    val toServer = ByteQueue(TcpRelay.UP_CAPACITY)
+    var appFin = false
+    var shutdownDone = false
+    var written = 0L
+    var acceptedFromApp = 0L
+    var readFromServer = 0L
+    var ackedByApp = 0L
+    var helloPhase = HelloPhase.WAITING
+    var helloStartedAt = 0L
+    var cuts = IntArray(0)
+    var cutIndex = 0
+    var resumeAt = 0L
+
+    /** Segments that arrived ahead of a hole, kept (sorted by sequence number) until the hole is filled. */
+    val ahead = ArrayList<Pending>()
+    var aheadBytes = 0
+
+    // server -> app
+    var iss = 0L
+    var una = 0L
+    var nxt = 0L
+
+    val toApp = ByteQueue(TcpRelay.DOWN_CAPACITY)
+    var peerWindow = 0
+    var mss = 536
+    var serverEof = false
+    var finAcked = false
+    var advertised = 0
+
+    // timers
+    var rto = TcpRelay.INITIAL_RTO_MS
+    var retries = 0
+    var dupAcks = 0
+    var inRecovery = false
+    var recoverPoint = 0L
+    var deadline = 0L
+    var lastProbe = 0L
+}
+
+/**
+ * Terminates the app's TCP connections in user space and carries their bytes over real, protected sockets.
+ * This is how a non-root VPN app can relay traffic: the kernel gives the app a connection to the (virtual)
+ * server, this class plays that server, and a second connection goes to the real one.
+ *
+ * It never reads or changes what is carried. The only thing it does to the bytes is to send the first TLS
+ * record of a connection in several TCP segments (see [ClientHelloSplitter]).
+ *
+ * All methods must be called from ONE thread (the relay thread), which also owns the [selector]; there is no
+ * locking inside. Negotiated: MSS only (no window scaling, SACK or timestamps), so the app's window values
+ * are plain 16-bit numbers and recovery is simple go-back-N.
+ */
+internal class TcpRelay(
+    private val selector: Selector,
+    private val connector: RemoteConnector,
+    private val sink: PacketSink,
+    private val stats: EngineStats,
+    private val splitHello: Boolean,
+    private val mtu: Int,
+    private val maxFlows: Int,
+    private val random: SecureRandom = SecureRandom(),
+) {
+    private val flows = HashMap<FlowKey, TcpFlow>()
+    private val readBuffer = ByteBuffer.allocate(READ_CHUNK)
+    private val writeScratch = ByteArray(WRITE_CHUNK)
+    private val helloScratch = ByteArray(MAX_HELLO)
+    private val resuming = ArrayList<TcpFlow>()
+
+    val flowCount: Int get() = flows.size
+
+    // ------------------------------------------------------------------ packets from the app
+
+    fun onSegment(ip: IpPacket, seg: TcpSegment, now: Long) {
+        val flow = flows[keyOf(ip, seg)]
+        if (flow == null) {
+            if (seg.syn && !seg.hasAck && !seg.rst) open(ip, seg, now) else reset(ip, seg)
+            return
+        }
+        handle(flow, seg, now)
+    }
+
+    /** Answers a segment that belongs to no connection the way a closed port does. Never answers a RST. */
+    fun reset(ip: IpPacket, seg: TcpSegment) {
+        if (seg.rst) return
+        val out = if (seg.hasAck) {
+            IpPackets.buildTcp(ip.dst, ip.src, seg.dstPort, seg.srcPort, seg.ack, 0, IpPackets.TCP_RST, 0, null, EMPTY)
+        } else {
+            val consumed = seg.data.size + (if (seg.syn) 1 else 0) + (if (seg.fin) 1 else 0)
+            IpPackets.buildTcp(
+                ip.dst, ip.src, seg.dstPort, seg.srcPort, 0, Seq.add(seg.seq, consumed),
+                IpPackets.TCP_RST or IpPackets.TCP_ACK, 0, null, EMPTY,
+            )
+        }
+        sink.write(out)
+    }
+
+    private fun open(ip: IpPacket, seg: TcpSegment, now: Long) {
+        if (flows.size >= maxFlows) {
+            stats.onRelayFailed()
+            reset(ip, seg)
+            return
+        }
+        val channel = try {
+            connector.openTcp(ip.dst, seg.dstPort)
+        } catch (e: IOException) {
+            // Includes "could not protect the socket": refused rather than risk a loop.
+            stats.onRelayFailed()
+            reset(ip, seg)
+            return
+        } catch (e: RuntimeException) {
+            EngineLog.error("relay could not open a connection", e)
+            stats.onRelayFailed()
+            reset(ip, seg)
+            return
+        }
+        val key = keyOf(ip, seg)
+        val flow = TcpFlow(key, ip.version, ip.src, ip.dst, seg.srcPort, seg.dstPort, channel, now)
+        flow.rcvNxt = Seq.add(seg.seq, 1)
+        flow.peerWindow = seg.window
+        flow.iss = random.nextInt().toLong() and 0xFFFFFFFFL
+        flow.mss = minOf(seg.mss ?: defaultMss(ip.version), ourMss(ip.version))
+        flows[key] = flow
+        try {
+            flow.selectionKey = channel.register(selector, SelectionKey.OP_CONNECT, flow)
+            if (channel.isConnected) onConnected(flow, now)
+        } catch (e: IOException) {
+            stats.onRelayFailed()
+            abort(flow, true)
+        } catch (e: RuntimeException) {
+            EngineLog.error("relay could not register a connection", e)
+            stats.onRelayFailed()
+            abort(flow, true)
+        }
+    }
+
+    private fun onConnected(f: TcpFlow, now: Long) {
+        try {
+            f.channel.socket().tcpNoDelay = true // so that consecutive writes leave as separate segments
+        } catch (e: IOException) {
+            EngineLog.warn("could not set TCP_NODELAY", e)
+        }
+        f.state = FlowState.SYN_RCVD
+        f.una = Seq.add(f.iss, 1)
+        f.nxt = f.una
+        f.deadline = now + SYN_RTO_MS
+        stats.onRelayOpened()
+        sendSynAck(f)
+        updateInterest(f)
+    }
+
+    private fun handle(f: TcpFlow, seg: TcpSegment, now: Long) {
+        f.lastActive = now
+        if (seg.rst) {
+            discard(f)
+            return
+        }
+        when (f.state) {
+            FlowState.CONNECTING, FlowState.CLOSED -> return // a retransmitted SYN: answered once the server side is up
+            FlowState.SYN_RCVD -> {
+                if (seg.syn) {
+                    if (Seq.add(seg.seq, 1) == f.rcvNxt) sendSynAck(f)
+                    return
+                }
+                if (!seg.hasAck) return
+                if (seg.ack != Seq.add(f.iss, 1)) {
+                    sink.write(
+                        IpPackets.buildTcp(
+                            f.serverAddr, f.clientAddr, f.serverPort, f.clientPort, seg.ack, 0, IpPackets.TCP_RST, 0, null, EMPTY,
+                        ),
+                    )
+                    discard(f)
+                    return
+                }
+                f.state = FlowState.ESTABLISHED
+                f.deadline = 0
+                f.retries = 0
+                f.peerWindow = seg.window
+            }
+            FlowState.ESTABLISHED -> {
+                if (seg.syn) {
+                    sendAck(f)
+                    return
+                }
+                if (!seg.hasAck) return
+            }
+        }
+        processAck(f, seg, now)
+        processData(f, seg)
+        afterInput(f, now)
+    }
+
+    private fun processAck(f: TcpFlow, seg: TcpSegment, now: Long) {
+        val acked = Seq.diff(seg.ack, f.una)
+        val sendable = f.toApp.size + (if (f.serverEof) 1 else 0)
+        if (acked in 1..sendable) {
+            val dataAcked = minOf(acked, f.toApp.size)
+            f.ackedByApp += dataAcked
+            f.toApp.drop(dataAcked)
+            if (acked > dataAcked) f.finAcked = true
+            f.una = seg.ack
+            f.peerWindow = seg.window
+            f.retries = 0
+            f.dupAcks = 0
+            f.rto = INITIAL_RTO_MS
+            f.deadline = if (f.nxt != f.una) now + f.rto else 0
+            if (f.inRecovery) {
+                if (Seq.diff(f.una, f.recoverPoint) >= 0) f.inRecovery = false else retransmitFirst(f) // partial ACK: next hole
+            }
+        } else if (acked == 0) {
+            // A duplicate ACK: no data, nothing acknowledged, window not larger (a larger window is just an update).
+            val duplicate = seg.data.isEmpty() && !seg.fin && f.nxt != f.una && seg.window <= f.peerWindow
+            f.peerWindow = seg.window
+            if (duplicate && ++f.dupAcks == 3 && !f.inRecovery) {
+                f.inRecovery = true
+                f.recoverPoint = f.nxt
+                retransmitFirst(f) // fast retransmit
+            }
+        }
+        // acked < 0 (old) or beyond what was ever sent: ignore it, but never let it move the window.
+    }
+
+    /** Sends the oldest unacknowledged segment again (the app's TCP keeps whatever came after it). */
+    private fun retransmitFirst(f: TcpFlow) {
+        val queued = f.toApp.size
+        if (queued > 0) {
+            val n = minOf(f.mss, queued)
+            val data = ByteArray(n)
+            f.toApp.peek(0, data, 0, n)
+            emit(f, f.una, IpPackets.TCP_ACK or (if (n == queued && !f.serverEof) IpPackets.TCP_PSH else 0), data)
+        } else if (f.serverEof) {
+            emit(f, f.una, IpPackets.TCP_ACK or IpPackets.TCP_FIN, EMPTY)
+        }
+    }
+
+    private fun processData(f: TcpFlow, seg: TcpSegment) {
+        if (seg.data.isEmpty() && !seg.fin) {
+            // An empty segment BEFORE what we expect is a zero-window probe or keepalive (it carries the sequence
+            // number of the last byte already acknowledged). It must be answered, or an app whose send window we
+            // closed would wait forever after a lost window update. Ordinary pure ACKs carry the expected number.
+            if (Seq.diff(seg.seq, f.rcvNxt) < 0) sendAck(f)
+            return
+        }
+        val skip = Seq.diff(f.rcvNxt, seg.seq)
+        val length = seg.data.size
+        if (skip < 0) {
+            // Ahead of a hole (an earlier segment was lost). Keep it, and send a duplicate ACK so that the app's TCP
+            // retransmits the missing piece at once; when that arrives the ACK jumps over everything kept here.
+            if (!seg.fin) stashAhead(f, seg)
+            sendAck(f)
+            return
+        }
+        if (skip > length + (if (seg.fin) 1 else 0) || f.appFin) {
+            sendAck(f) // a stale duplicate
+            return
+        }
+        val fresh = length - skip
+        var accepted = 0
+        if (fresh > 0) {
+            accepted = minOf(fresh, f.toServer.free)
+            if (accepted > 0 && f.toServer.put(seg.data, skip, accepted)) {
+                f.rcvNxt = Seq.add(f.rcvNxt, accepted)
+                f.acceptedFromApp += accepted
+            }
+            if (accepted == fresh) takeAhead(f)
+        }
+        if (seg.fin && accepted == maxOf(fresh, 0)) {
+            f.appFin = true
+            f.rcvNxt = Seq.add(f.rcvNxt, 1)
+        }
+        sendAck(f)
+    }
+
+    private fun stashAhead(f: TcpFlow, seg: TcpSegment) {
+        val length = seg.data.size
+        if (f.aheadBytes + length > TcpRelay.UP_CAPACITY || f.ahead.size >= MAX_AHEAD) return
+        if (Seq.diff(seg.seq, f.rcvNxt) + length > MAX_WINDOW) return // outside any window we have offered
+        var i = 0
+        while (i < f.ahead.size && Seq.diff(f.ahead[i].seq, seg.seq) < 0) i++
+        if (i < f.ahead.size && f.ahead[i].seq == seg.seq && f.ahead[i].data.size >= length) return // already kept
+        f.ahead.add(i, Pending(seg.seq, seg.data))
+        f.aheadBytes += length
+    }
+
+    /** After the expected data arrived: moves kept segments that are now in order into the queue to the server. */
+    private fun takeAhead(f: TcpFlow) {
+        while (f.ahead.isNotEmpty()) {
+            val p = f.ahead[0]
+            val gap = Seq.diff(p.seq, f.rcvNxt)
+            if (gap > 0) return // still a hole in front of it
+            f.ahead.removeAt(0)
+            f.aheadBytes -= p.data.size
+            val skipBytes = -gap
+            val fresh = p.data.size - skipBytes
+            if (fresh <= 0) continue // fully received already
+            val take = minOf(fresh, f.toServer.free)
+            if (take > 0 && f.toServer.put(p.data, skipBytes, take)) {
+                f.rcvNxt = Seq.add(f.rcvNxt, take)
+                f.acceptedFromApp += take
+            }
+            if (take < fresh) { // no room for all of it: keep the rest for later
+                val rest = p.data.copyOfRange(skipBytes + maxOf(take, 0), p.data.size)
+                f.ahead.add(0, Pending(f.rcvNxt, rest))
+                f.aheadBytes += rest.size
+                return
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ events from the server side
+
+    fun onKey(f: TcpFlow, ops: Int, now: Long) {
+        if (f.state == FlowState.CLOSED) return
+        try {
+            if (ops and SelectionKey.OP_CONNECT != 0 && f.state == FlowState.CONNECTING) {
+                if (f.channel.finishConnect()) onConnected(f, now)
+            }
+            if (f.state != FlowState.CONNECTING && ops and SelectionKey.OP_READ != 0) readServer(f, now)
+            if (f.state != FlowState.CONNECTING && f.state != FlowState.CLOSED && ops and SelectionKey.OP_WRITE != 0) {
+                drainToServer(f, now)
+            }
+        } catch (e: IOException) {
+            // The server reset the connection, was unreachable, or timed out. The app sees a reset, like a direct connection.
+            if (f.state == FlowState.CONNECTING) stats.onRelayFailed()
+            abort(f, true)
+            return
+        } catch (e: RuntimeException) {
+            EngineLog.error("relay connection crashed", e)
+            abort(f, true)
+            return
+        }
+        if (f.state != FlowState.CLOSED) afterInput(f, now)
+    }
+
+    private fun readServer(f: TcpFlow, now: Long) {
+        var rounds = 0
+        while (rounds++ < MAX_READS_PER_EVENT && !f.serverEof) {
+            val room = f.toApp.free
+            if (room <= 0) break
+            readBuffer.clear()
+            readBuffer.limit(minOf(READ_CHUNK, room))
+            val n = f.channel.read(readBuffer)
+            if (n < 0) {
+                f.serverEof = true
+                break
+            }
+            if (n == 0) break
+            f.toApp.put(readBuffer.array(), 0, n)
+            f.readFromServer += n
+            f.lastActive = now
+        }
+    }
+
+    /** Writes queued app bytes to the server. Throws on I/O errors; the caller aborts the flow. */
+    private fun drainToServer(f: TcpFlow, now: Long) {
+        if (f.helloPhase != HelloPhase.DONE || f.resumeAt != 0L) return
+        while (f.toServer.size > 0) {
+            var n = minOf(f.toServer.size, WRITE_CHUNK)
+            if (f.cutIndex < f.cuts.size) n = minOf(n, (f.cuts[f.cutIndex] - f.written).toInt())
+            f.toServer.peek(0, writeScratch, 0, n)
+            val w = f.channel.write(ByteBuffer.wrap(writeScratch, 0, n))
+            if (w <= 0) break
+            f.toServer.drop(w)
+            f.written += w
+            if (f.cutIndex < f.cuts.size && f.written >= f.cuts[f.cutIndex]) {
+                f.cutIndex++
+                // Let this piece leave the machine as a packet of its own before the next one is written. Written
+                // back to back, the kernel may merge them again (TCP autocorking) and the split would be lost.
+                f.resumeAt = now + SPLIT_GAP_MS
+                resuming.add(f)
+                return
+            }
+            if (w < n) break
+        }
+        if (f.appFin && f.toServer.size == 0 && !f.shutdownDone) {
+            f.shutdownDone = true
+            f.channel.shutdownOutput()
+        }
+    }
+
+    /** Decides how the first bytes of the connection are written, once enough of them are known. */
+    private fun evaluateHello(f: TcpFlow, now: Long) {
+        if (f.helloPhase == HelloPhase.DONE) return
+        if (!splitHello) {
+            f.helloPhase = HelloPhase.DONE
+            return
+        }
+        val size = f.toServer.size
+        if (size == 0) {
+            if (f.appFin) f.helloPhase = HelloPhase.DONE
+            return
+        }
+        if (f.helloPhase == HelloPhase.WAITING) {
+            f.helloPhase = HelloPhase.COLLECTING
+            f.helloStartedAt = now
+        }
+        val head = minOf(size, MAX_HELLO)
+        f.toServer.peek(0, helloScratch, 0, head)
+        val record = ClientHello.recordLength(helloScratch, head)
+        when {
+            record == 0 || record > MAX_HELLO -> f.helloPhase = HelloPhase.DONE // not TLS: pass it through untouched
+            record in 1..head -> {
+                f.cuts = ClientHelloSplitter.cuts(helloScratch, record)
+                f.cutIndex = 0
+                f.helloPhase = HelloPhase.DONE
+                if (f.cuts.isNotEmpty()) stats.onRelaySplit()
+            }
+            now - f.helloStartedAt > HELLO_WAIT_MS || f.appFin -> f.helloPhase = HelloPhase.DONE // never hold bytes back for long
+        }
+    }
+
+    // ------------------------------------------------------------------ sending to the app
+
+    private fun afterInput(f: TcpFlow, now: Long) {
+        if (f.state == FlowState.CLOSED) return
+        try {
+            if (f.state == FlowState.ESTABLISHED || f.state == FlowState.SYN_RCVD) {
+                evaluateHello(f, now)
+                if (f.state != FlowState.CONNECTING) drainToServer(f, now)
+            }
+        } catch (e: IOException) {
+            abort(f, true)
+            return
+        }
+        if (f.state == FlowState.ESTABLISHED) {
+            pump(f, now)
+            val w = window(f)
+            if (w - f.advertised >= maxOf(f.mss * 2, UP_CAPACITY / 4) || (f.advertised < f.mss && w >= f.mss)) sendAck(f)
+        }
+        if (f.appFin && f.finAcked && f.toServer.size == 0) {
+            discard(f) // both directions are finished and acknowledged
+            return
+        }
+        updateInterest(f)
+    }
+
+    /** Sends as much queued server data as the app's window allows. The FIN is the last "byte" of the stream. */
+    private fun pump(f: TcpFlow, now: Long) {
+        val queued = f.toApp.size
+        while (true) {
+            val offset = Seq.diff(f.nxt, f.una)
+            val total = queued + (if (f.serverEof) 1 else 0)
+            if (offset >= total) break
+            if (offset < queued) {
+                val room = f.peerWindow - offset
+                if (room <= 0) break
+                val n = minOf(f.mss, queued - offset, room)
+                val data = ByteArray(n)
+                f.toApp.peek(offset, data, 0, n)
+                val flags = IpPackets.TCP_ACK or (if (offset + n == queued) IpPackets.TCP_PSH else 0)
+                emit(f, f.nxt, flags, data)
+                f.nxt = Seq.add(f.nxt, n)
+            } else {
+                emit(f, f.nxt, IpPackets.TCP_ACK or IpPackets.TCP_FIN, EMPTY)
+                f.nxt = Seq.add(f.nxt, 1)
+            }
+        }
+        if (f.nxt != f.una && f.deadline == 0L) f.deadline = now + f.rto
+    }
+
+    private fun emit(f: TcpFlow, seq: Long, flags: Int, data: ByteArray, mssOption: Int? = null) {
+        sink.write(
+            IpPackets.buildTcp(
+                f.serverAddr, f.clientAddr, f.serverPort, f.clientPort, seq, f.rcvNxt, flags, window(f), mssOption, data,
+            ),
+        )
+    }
+
+    private fun sendAck(f: TcpFlow) = emit(f, f.nxt, IpPackets.TCP_ACK, EMPTY)
+
+    private fun sendSynAck(f: TcpFlow) = emit(f, f.iss, IpPackets.TCP_SYN or IpPackets.TCP_ACK, EMPTY, ourMss(f.version))
+
+    private fun window(f: TcpFlow): Int {
+        val w = minOf(f.toServer.free, MAX_WINDOW)
+        f.advertised = w
+        return w
+    }
+
+    private fun ourMss(version: Int) = mtu - (if (version == 4) 40 else 60)
+
+    private fun defaultMss(version: Int) = if (version == 4) 536 else 1220
+
+    // ------------------------------------------------------------------ timers
+
+    /** True while a split connection is waiting for its next piece to be written; the caller then polls [tick] often. */
+    val hasPendingTicks: Boolean get() = resuming.isNotEmpty()
+
+    /** Writes the next piece of every split connection whose pause is over. Cheap when nothing is waiting. */
+    fun tick(now: Long) {
+        if (resuming.isEmpty()) return
+        val due = resuming.filter { now >= it.resumeAt }
+        for (f in due) {
+            resuming.remove(f)
+            f.resumeAt = 0
+            if (f.state != FlowState.CLOSED) afterInput(f, now)
+        }
+    }
+
+    fun sweep(now: Long) {
+        for (f in ArrayList(flows.values)) {
+            if (f.state == FlowState.CLOSED) continue
+            when (f.state) {
+                FlowState.CONNECTING -> if (now - f.createdAt > CONNECT_TIMEOUT_MS) {
+                    stats.onRelayFailed()
+                    abort(f, true)
+                }
+                FlowState.SYN_RCVD -> if (now >= f.deadline) {
+                    if (f.retries >= MAX_SYN_RETRIES) {
+                        abort(f, true)
+                    } else {
+                        f.retries++
+                        f.deadline = now + (SYN_RTO_MS shl f.retries)
+                        sendSynAck(f)
+                    }
+                }
+                FlowState.ESTABLISHED -> sweepEstablished(f, now)
+                FlowState.CLOSED -> Unit
+            }
+        }
+    }
+
+    private fun sweepEstablished(f: TcpFlow, now: Long) {
+        if (f.helloPhase == HelloPhase.COLLECTING) afterInput(f, now)
+        if (f.state == FlowState.CLOSED) return
+        if (f.deadline != 0L && now >= f.deadline) {
+            if (++f.retries > MAX_RETRIES) {
+                abort(f, true)
+                return
+            }
+            f.rto = minOf(f.rto * 2, MAX_RTO_MS)
+            f.deadline = now + f.rto
+            if (!f.inRecovery) {
+                f.inRecovery = true
+                f.recoverPoint = f.nxt
+            }
+            retransmitFirst(f)
+        }
+        val inFlight = Seq.diff(f.nxt, f.una)
+        if (inFlight == 0 && f.toApp.size > 0 && f.peerWindow == 0 && now - f.lastProbe >= PROBE_MS) {
+            // The app's window is closed: probe with one byte so that a lost window update cannot stall the flow.
+            f.lastProbe = now
+            val data = ByteArray(1)
+            f.toApp.peek(0, data, 0, 1)
+            emit(f, f.nxt, IpPackets.TCP_ACK, data)
+            f.nxt = Seq.add(f.nxt, 1)
+            if (f.deadline == 0L) f.deadline = now + f.rto
+        }
+        val idleLimit = if (f.appFin || f.serverEof) HALF_CLOSED_IDLE_MS else IDLE_MS
+        if (now - f.lastActive > idleLimit) abort(f, true)
+    }
+
+    // ------------------------------------------------------------------ closing
+
+    private fun updateInterest(f: TcpFlow) {
+        val key = f.selectionKey ?: return
+        if (!key.isValid) return
+        var ops = 0
+        if (f.state == FlowState.CONNECTING) {
+            ops = SelectionKey.OP_CONNECT
+        } else {
+            if (!f.serverEof && f.toApp.free > 0) ops = ops or SelectionKey.OP_READ
+            if (f.toServer.size > 0 && f.helloPhase == HelloPhase.DONE && f.resumeAt == 0L) ops = ops or SelectionKey.OP_WRITE
+        }
+        if (key.interestOps() != ops) key.interestOps(ops)
+    }
+
+    /** Ends the flow and tells the app with a reset (when [rst] is set and the app has seen the connection). */
+    private fun abort(f: TcpFlow, rst: Boolean) {
+        if (f.state == FlowState.CLOSED) return
+        if (rst) {
+            val flags = IpPackets.TCP_RST or IpPackets.TCP_ACK
+            val seq = if (f.state == FlowState.CONNECTING) 0L else f.nxt
+            sink.write(
+                IpPackets.buildTcp(f.serverAddr, f.clientAddr, f.serverPort, f.clientPort, seq, f.rcvNxt, flags, 0, null, EMPTY),
+            )
+        }
+        discard(f)
+    }
+
+    private fun discard(f: TcpFlow) {
+        f.state = FlowState.CLOSED
+        f.selectionKey?.cancel()
+        try {
+            f.channel.close()
+        } catch (_: IOException) {
+        }
+        flows.remove(f.key)
+    }
+
+    fun closeAll() {
+        for (f in ArrayList(flows.values)) discard(f)
+    }
+
+    /** One line per connection, for diagnosing a stall in tests. Reads relay-thread state without locking. */
+    fun describe(): String = flows.values.toList().joinToString("\n") { f ->
+        "state=${f.state} fromApp=${f.acceptedFromApp} toServerWritten=${f.written} fromServer=${f.readFromServer} ackedByApp=${f.ackedByApp} una=${f.una} nxt=${f.nxt} rcvNxt=${f.rcvNxt} toApp=${f.toApp.size} " +
+            "toServer=${f.toServer.size} peerWin=${f.peerWindow} adv=${f.advertised} rto=${f.rto} retries=${f.retries} " +
+            "deadline=${f.deadline} appFin=${f.appFin} serverEof=${f.serverEof} finAcked=${f.finAcked} " +
+            "hello=${f.helloPhase} interest=${f.selectionKey?.let { if (it.isValid) it.interestOps() else -1 }}"
+    }
+
+    private fun keyOf(ip: IpPacket, seg: TcpSegment) =
+        FlowKey(ip.version, ByteBuffer.wrap(ip.src), seg.srcPort, ByteBuffer.wrap(ip.dst), seg.dstPort)
+
+    companion object {
+        const val UP_CAPACITY = 65_536
+        const val DOWN_CAPACITY = 131_072
+        const val INITIAL_RTO_MS = 300L
+        private const val MAX_RTO_MS = 4_000L
+        private const val SYN_RTO_MS = 1_000L
+        private const val MAX_SYN_RETRIES = 4
+        private const val MAX_RETRIES = 10
+        private const val CONNECT_TIMEOUT_MS = 30_000L
+        private const val IDLE_MS = 30 * 60_000L
+        private const val HALF_CLOSED_IDLE_MS = 5 * 60_000L
+        private const val PROBE_MS = 1_000L
+        private const val HELLO_WAIT_MS = 700L
+        private const val SPLIT_GAP_MS = 10L
+        private const val MAX_HELLO = 16_384
+        private const val MAX_WINDOW = 65_535
+        private const val MAX_AHEAD = 64
+        private const val READ_CHUNK = 16_384
+        private const val WRITE_CHUNK = 16_384
+        private const val MAX_READS_PER_EVENT = 4
+        private val EMPTY = ByteArray(0)
+    }
+}

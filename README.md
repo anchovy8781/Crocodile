@@ -1,6 +1,6 @@
 # Crocodile HTTPS
 
-Android용 DNS 보호 앱. DNS 질의를 DoH(기본) 또는 DoT로 암호화해 전달하고, DNS 기반으로 광고·추적 도메인을 차단한다. UI는 Flutter, VPN/DNS 엔진은 Kotlin(`VpnService`)이다. HTTPS를 복호화하지 않고 다른 앱의 통신을 가로채지 않으며, 방문 도메인을 저장하거나 로그에 남기지 않는다.
+Android용 DNS 보호 앱. DNS 질의를 DoH(기본) 또는 DoT로 암호화해 전달하고, DNS 기반으로 광고·추적 도메인을 차단한다. UI는 Flutter, VPN/DNS 엔진은 Kotlin(`VpnService`)이다. 기본은 DNS만 다루며, 사용자가 켜는 **접속 우회(실험)** 를 쓰면 모든 연결을 대신 이어 주면서 TLS 첫 패킷을 나눠 보내 서버 이름(SNI) 기반 차단을 피한다. 어느 쪽이든 HTTPS를 복호화하지 않고 통신 내용을 읽거나 바꾸지 않으며, 방문 도메인을 저장하거나 로그에 남기지 않는다.
 
 - 구조와 검증 현황: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 - 실기기 시험 절차(명세 10단계): [docs/DEVICE_TEST.md](docs/DEVICE_TEST.md)

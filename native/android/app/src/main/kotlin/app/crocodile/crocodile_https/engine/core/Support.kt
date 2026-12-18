@@ -34,6 +34,14 @@ data class StatsSnapshot(
     val truncatedResponses: Long,
     val overloaded: Long,
     val averageLatencyMs: Double?,
+    /** Connections opened through the connection-bypass relay (0 while the bypass is off). */
+    val relayConnections: Long = 0,
+    /** Relay connections that could not be opened (refused, unreachable, too many). */
+    val relayFailures: Long = 0,
+    /** Connections whose first TLS record was sent in several segments. */
+    val relaySplits: Long = 0,
+    /** Connections and UDP flows open right now. */
+    val relayActive: Long = 0,
 )
 
 /** One entry of the optional in-memory "recently blocked" list. */
@@ -80,6 +88,10 @@ class EngineStats {
     private val overloaded = AtomicLong()
     private val latencySum = AtomicLong()
     private val latencyCount = AtomicLong()
+    private val relayOpened = AtomicLong()
+    private val relayFailed = AtomicLong()
+    private val relaySplit = AtomicLong()
+    private val relayActive = AtomicLong()
     val recent = RecentBlocked()
 
     fun onQuery() = total.incrementAndGet()
@@ -100,6 +112,10 @@ class EngineStats {
     fun onDropped() = dropped.incrementAndGet()
     fun onTruncated() = truncated.incrementAndGet()
     fun onOverloaded() = overloaded.incrementAndGet()
+    fun onRelayOpened() = relayOpened.incrementAndGet()
+    fun onRelayFailed() = relayFailed.incrementAndGet()
+    fun onRelaySplit() = relaySplit.incrementAndGet()
+    fun setRelayActive(n: Int) = relayActive.set(n.toLong())
 
     fun snapshot(): StatsSnapshot {
         val n = latencyCount.get()
@@ -113,11 +129,18 @@ class EngineStats {
             truncatedResponses = truncated.get(),
             overloaded = overloaded.get(),
             averageLatencyMs = if (n > 0) latencySum.get().toDouble() / n else null,
+            relayConnections = relayOpened.get(),
+            relayFailures = relayFailed.get(),
+            relaySplits = relaySplit.get(),
+            relayActive = relayActive.get(),
         )
     }
 
     fun reset() {
-        listOf(total, blocked, forwarded, failed, malformed, dropped, truncated, overloaded, latencySum, latencyCount)
+        listOf(
+            total, blocked, forwarded, failed, malformed, dropped, truncated, overloaded, latencySum, latencyCount,
+            relayOpened, relayFailed, relaySplit,
+        )
             .forEach { it.set(0) }
         recent.clear()
     }

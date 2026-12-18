@@ -155,6 +155,30 @@ void main() {
       expect(stats.recent, isEmpty);
     });
 
+    test('the relay counters are read when present and are zero when absent (bypass off)', () {
+      final off = StatsBundle.fromMap(sampleStatsMap()).stats;
+      expect(off.relayUsed, isFalse);
+      expect(off.relayConnections, 0);
+
+      final on = StatsBundle.fromMap(sampleStatsMap(relay: true)).stats;
+      expect(on.relayUsed, isTrue);
+      expect(on.relayConnections, 321);
+      expect(on.relayFailures, 4);
+      expect(on.relaySplits, 300);
+      expect(on.relayActive, 17);
+    });
+
+    test('the connection bypass setting is parsed', () {
+      expect(SettingsBundle.fromMap(sampleBundleMap()).settings.connectionBypass,
+          isFalse);
+      expect(
+        SettingsBundle.fromMap(sampleBundleMap(connectionBypass: true))
+            .settings
+            .connectionBypass,
+        isTrue,
+      );
+    });
+
     test('no measurement stays null instead of becoming zero', () {
       final stats = StatsBundle.fromMap(
         sampleStatsMap(running: false, measured: false),

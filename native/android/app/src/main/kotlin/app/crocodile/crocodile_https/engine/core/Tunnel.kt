@@ -14,9 +14,32 @@ import java.io.IOException
 import java.util.concurrent.Executor
 import java.util.concurrent.RejectedExecutionException
 
-/** The two addresses clients send DNS queries to (the only addresses routed into the tunnel). */
+/** The two addresses clients send DNS queries to. */
 class VirtualDns(val v4: ByteArray, val v6: ByteArray) {
     fun matches(ip: IpPacket): Boolean = ip.dst.contentEquals(if (ip.version == 4) v4 else v6)
+
+    /** Same decision from the raw packet's destination field, without parsing (and copying) the whole packet. */
+    fun matchesRaw(buf: ByteArray, len: Int): Boolean {
+        if (len < 1) return false
+        return when ((buf[0].toInt() shr 4) and 0xF) {
+            4 -> len >= 20 && regionEquals(buf, 16, v4)
+            6 -> len >= 40 && regionEquals(buf, 24, v6)
+            else -> false
+        }
+    }
+
+    private fun regionEquals(buf: ByteArray, offset: Int, expected: ByteArray): Boolean {
+        for (i in expected.indices) if (buf[offset + i] != expected[i]) return false
+        return true
+    }
+}
+
+/** Receives every packet read from the TUN device. */
+interface PacketHandler {
+    /** [buf] is reused by the caller afterwards, so nothing here may keep a reference to it. */
+    fun onPacket(buf: ByteArray, len: Int)
+
+    fun close()
 }
 
 /**
@@ -30,12 +53,11 @@ class DnsTunnelProcessor(
     private val stats: EngineStats,
     private val executor: Executor,
     private val now: () -> Long = { System.nanoTime() / 1_000_000 },
-) {
+) : PacketHandler {
     private val tcp = TcpDnsServer(sink, { message, reply -> onTcpMessage(message, reply) })
     private var lastSweep = now()
 
-    /** [buf] is reused by the caller afterwards, so nothing here may keep a reference to it. */
-    fun onPacket(buf: ByteArray, len: Int) {
+    override fun onPacket(buf: ByteArray, len: Int) {
         val ip = IpPackets.parse(buf, len)
         if (ip == null || !dns.matches(ip)) {
             stats.onDropped()
@@ -126,7 +148,7 @@ class DnsTunnelProcessor(
         sink.write(IpPackets.buildUdp(src, dst, 53, dstPort, payload))
     }
 
-    fun close() = tcp.clear()
+    override fun close() = tcp.clear()
 
     private companion object {
         /** Keeps answers inside one IPv6-safe packet (DNS flag day 2020 recommendation). */
@@ -147,7 +169,7 @@ interface TunDevice : Closeable {
 /** Reads the TUN device on one thread and hands packets to a [DnsTunnelProcessor]. */
 class TunnelEngine(
     private val device: TunDevice,
-    private val processor: DnsTunnelProcessor,
+    private val processor: PacketHandler,
     private val onFatal: (Throwable) -> Unit,
 ) {
     @Volatile private var running = false

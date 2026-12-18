@@ -25,6 +25,12 @@ data class AppSettings(
     val blockMode: BlockMode = BlockMode.NULL_IP,
     /** Route all IPv6 into the tunnel and drop it. Strongest leak protection, but disables IPv6 for every app. */
     val blockIpv6: Boolean = false,
+    /**
+     * Connection bypass (experimental): all connections of all apps are relayed by this app and the first TLS record
+     * of each is sent in several TCP segments, which gets past filters that read the server name from a single packet.
+     * Off by default because every byte then travels through the relay.
+     */
+    val connectionBypass: Boolean = false,
     /** Keep a memory-only list of recently blocked names for the UI. Off by default. */
     val recentBlockedEnabled: Boolean = false,
     val userBlock: List<String> = emptyList(),
@@ -34,7 +40,8 @@ data class AppSettings(
         get() = BlockSettings(ads = blockAds, trackers = blockTrackers, user = true)
 
     /** Settings whose change needs the tunnel to be rebuilt (the others apply live). */
-    fun needsTunnelRebuild(other: AppSettings): Boolean = blockIpv6 != other.blockIpv6
+    fun needsTunnelRebuild(other: AppSettings): Boolean =
+        blockIpv6 != other.blockIpv6 || connectionBypass != other.connectionBypass
 }
 
 object SettingsLimits {
@@ -98,6 +105,7 @@ object SettingsCodec {
         "blockTrackers" to s.blockTrackers.toString(),
         "blockMode" to s.blockMode.name,
         "blockIpv6" to s.blockIpv6.toString(),
+        "connectionBypass" to s.connectionBypass.toString(),
         "recentBlockedEnabled" to s.recentBlockedEnabled.toString(),
         "userBlock" to s.userBlock.joinToString("\n"),
         "userAllow" to s.userAllow.joinToString("\n"),
@@ -123,6 +131,7 @@ object SettingsCodec {
             blockTrackers = bool("blockTrackers", d.blockTrackers),
             blockMode = runCatching { BlockMode.valueOf(m["blockMode"] ?: "") }.getOrDefault(d.blockMode),
             blockIpv6 = bool("blockIpv6", d.blockIpv6),
+            connectionBypass = bool("connectionBypass", d.connectionBypass),
             recentBlockedEnabled = bool("recentBlockedEnabled", d.recentBlockedEnabled),
             userBlock = domains(m["userBlock"]),
             userAllow = domains(m["userAllow"]),

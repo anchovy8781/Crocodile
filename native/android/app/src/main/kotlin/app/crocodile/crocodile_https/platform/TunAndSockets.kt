@@ -4,6 +4,7 @@ import android.os.ParcelFileDescriptor
 import app.crocodile.crocodile_https.engine.core.EngineLog
 import app.crocodile.crocodile_https.engine.core.TunDevice
 import app.crocodile.crocodile_https.engine.net.PacketSink
+import app.crocodile.crocodile_https.engine.relay.RemoteConnector
 import app.crocodile.crocodile_https.engine.upstream.SocketProvider
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -11,6 +12,8 @@ import java.io.IOException
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.nio.channels.DatagramChannel
+import java.nio.channels.SocketChannel
 
 /** The TUN file descriptor returned by `VpnService.Builder.establish()`. */
 internal class AndroidTunDevice(private val pfd: ParcelFileDescriptor) : TunDevice {
@@ -99,6 +102,56 @@ internal object ProtectingSockets : SocketProvider {
     private fun closeQuietly(s: Socket) {
         try {
             s.close()
+        } catch (_: IOException) {
+        }
+    }
+}
+
+/**
+ * The real connections of the connection bypass. Every channel is excluded from the VPN with `VpnService.protect()`
+ * before it connects. If that is impossible (no service, protect refused) nothing is connected: relaying traffic over
+ * an unprotected socket would send it straight back into the tunnel.
+ */
+internal object ProtectingConnector : RemoteConnector {
+    @Throws(IOException::class)
+    override fun openTcp(address: ByteArray, port: Int): SocketChannel {
+        val service = ProtectionHub.vpnService() ?: throw IOException("VPN 서비스가 실행 중이 아닙니다.")
+        val channel = SocketChannel.open()
+        try {
+            if (!service.protect(channel.socket())) throw IOException("소켓을 VPN 터널에서 제외하지 못했습니다.")
+            channel.configureBlocking(false)
+            channel.connect(InetSocketAddress(InetAddress.getByAddress(address), port))
+            return channel
+        } catch (e: IOException) {
+            closeQuietly(channel)
+            throw e
+        } catch (e: RuntimeException) {
+            closeQuietly(channel)
+            throw IOException("소켓을 준비하지 못했습니다.", e)
+        }
+    }
+
+    @Throws(IOException::class)
+    override fun openUdp(address: ByteArray, port: Int): DatagramChannel {
+        val service = ProtectionHub.vpnService() ?: throw IOException("VPN 서비스가 실행 중이 아닙니다.")
+        val channel = DatagramChannel.open()
+        try {
+            if (!service.protect(channel.socket())) throw IOException("소켓을 VPN 터널에서 제외하지 못했습니다.")
+            channel.connect(InetSocketAddress(InetAddress.getByAddress(address), port))
+            channel.configureBlocking(false)
+            return channel
+        } catch (e: IOException) {
+            closeQuietly(channel)
+            throw e
+        } catch (e: RuntimeException) {
+            closeQuietly(channel)
+            throw IOException("소켓을 준비하지 못했습니다.", e)
+        }
+    }
+
+    private fun closeQuietly(c: java.io.Closeable) {
+        try {
+            c.close()
         } catch (_: IOException) {
         }
     }

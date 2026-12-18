@@ -98,6 +98,24 @@ void main() {
       expect(find.text(SettingsController.restartNotice), findsNothing);
     });
 
+    testWidgets('the connection bypass is off by default and needs a reconnect',
+        (tester) async {
+      final fake = FakeSettingsGateway()..restartRequired = true;
+      await _openSettingsWithFake(tester, fake: fake);
+
+      expect(_switch(tester, '접속 우회 (실험)').value, isFalse);
+      expect(find.textContaining('복호화하지는 않지만'), findsOneWidget);
+
+      await tester.tap(find.widgetWithText(SwitchListTile, '접속 우회 (실험)'));
+      await settle(tester);
+
+      expect(fake.saved, [
+        {'connectionBypass': true},
+      ]);
+      expect(_switch(tester, '접속 우회 (실험)').value, isTrue);
+      expect(find.text(SettingsController.restartNotice), findsOneWidget);
+    });
+
     testWidgets('a rejected change shows the reason and keeps the old value',
         (tester) async {
       final fake = FakeSettingsGateway()
@@ -389,6 +407,29 @@ void main() {
       await tapText(tester, '초기화');
 
       expect(fake.resetCalls, 1);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
+    testWidgets('there is no bypass section while the relay is unused',
+        (tester) async {
+      await openStats(tester);
+
+      expect(find.text('중계한 연결'), findsNothing);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
+    testWidgets('the bypass section shows the relay counters when it was used',
+        (tester) async {
+      final fake = FakeSettingsGateway()
+        ..statsMapValue = sampleStatsMap(relay: true);
+      await _openSettingsWithFake(tester, fake: fake);
+      await tapText(tester, '연결 통계·서버 상태');
+
+      expect(find.text('중계한 연결'), findsOneWidget);
+      expect(find.text('321'), findsOneWidget);
+      expect(find.text('첫 패킷을 나눠 보낸 연결'), findsOneWidget);
 
       await tester.pumpWidget(const SizedBox.shrink());
     });

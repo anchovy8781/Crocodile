@@ -6,7 +6,7 @@
 ## 1. 한눈에
 
 - **UI**: Flutter(Dart). 홈 화면, 설정(DNS 서버, 차단, 통계, 정보).
-- **엔진**: Kotlin. `VpnService`로 **DNS 질의만** TUN으로 받아 DoH/DoT로 전달한다. HTTPS를 복호화하지 않고 다른 앱의 통신을 가로채지 않는다.
+- **엔진**: Kotlin. 기본은 `VpnService`로 **DNS 질의만** TUN으로 받아 DoH/DoT로 전달한다. 사용자가 켜면(기본 꺼짐) **접속 우회**(§3a)로 모든 TCP/UDP 연결을 중계한다. 어느 쪽이든 HTTPS를 복호화하지 않는다.
 - **연결**: MethodChannel(요청) + EventChannel(상태 푸시). 상태의 유일한 진실 공급원은 Kotlin의 상태기계다.
 
 ```
@@ -23,6 +23,7 @@
 │   DnsPathMonitor(터널 검증) · Notifications · Storage · Snapshots│
 │ Kotlin engine/ (순수 JVM, 단위 테스트 대상)                      │
 │   net/       IPv4·IPv6·UDP 코덱, DNS 전용 최소 TCP                │
+│   relay/     접속 우회: TCP 종단·중계, UDP 중계, 첫 TLS 레코드 분할 │
 │   dns/       메시지 파서·빌더, 응답 생성                          │
 │   upstream/  DoH · DoT · 서버 풀(헬스·후순위) · 검증기·카탈로그   │
 │   block/     차단 규칙, 목록 파서·내려받기                        │
@@ -60,6 +61,25 @@ TUN 읽기 → IP 파싱(v4/v6) → UDP/TCP 53, 목적지=가상 DNS?
 - UDP 응답 한도는 `min(max(512, EDNS 크기), 1232)`. 더 크면 빈 TC 응답을 보내고, 클라이언트가 **DNS 전용 최소 TCP**(가상 DNS의 53번만)로 재시도한다.
 - 동시 처리에 상한이 있고(`BoundedExecutor`), 초과분은 SERVFAIL로 답한다.
 - 워커 스레드는 잡히지 않은 예외를 로그(이름 없음)로 남긴다. Android는 잡히지 않은 예외로 앱을 종료하기 때문이다.
+
+## 3a. 접속 우회 (실험, 기본 꺼짐)
+
+**왜 필요한가.** 일부 통신사는 TLS 첫 패킷(ClientHello)에서 서버 이름(SNI)을 읽어 접속을 끊는다(`ERR_CONNECTION_RESET`). DNS를 바꿔도 소용없다. 이 필터는 **한 패킷 안에서** 이름을 찾으므로, 같은 바이트를 여러 TCP 세그먼트로 나눠 보내면 통과하는 경우가 있다. 일반 앱(루트 없음)이 이를 하려면 연결 자체를 대신 이어 줘야 한다.
+
+**구조.** 설정을 켜면 라우트 `0.0.0.0/0`·`::/0`이 추가되어 모든 앱의 패킷이 TUN으로 들어온다. 가상 DNS로 가는 것은 기존 DNS 경로가 처리하고, 나머지는 `RelayEngine`(스레드 1개, `Selector`)이 받는다.
+
+```
+앱(커널 TCP) ⇄ TUN ⇄ TcpRelay(앱 쪽 TCP 종단, 사용자 공간) ⇄ protect()된 SocketChannel ⇄ 실제 서버
+```
+
+- 앱의 SYN을 받으면 **서버 쪽 연결이 성립한 뒤에** SYN-ACK를 보낸다. 서버가 거절하면 앱은 RST를 받아 직접 연결할 때처럼 "연결 거부"를 본다.
+- MSS만 협상한다(윈도 스케일·SACK 없음). 앱 쪽 수신 창을 지키고, 순서가 어긋난 세그먼트는 보관했다가 빈 곳이 메워지면 이어 붙이며, 손실은 중복 ACK·타이머로 한 세그먼트씩 재전송한다. 제로 윈도 탐침에 응답하고 창이 열리면 갱신을 보낸다. 반쯤 닫힘(FIN)을 양쪽 모두 지원한다.
+- **분할.** 연결의 첫 바이트가 TLS 핸드셰이크 레코드이면 레코드가 다 모일 때까지(최대 16 KiB, 0.7초) 잡아 두었다가 `ClientHello`에서 서버 이름 위치를 찾아 **2바이트 / 서버 이름 중간 / 나머지**의 세 번에 나눠 쓴다. `TCP_NODELAY`를 켜고 조각 사이에 10 ms를 둔다(붙여 쓰면 커널이 다시 합칠 수 있다). 바이트는 바꾸지 않고, 복호화하지 않으며, TLS가 아니면 그대로 통과시킨다.
+- **막는 것.** 터널의 가상 DNS가 아닌 곳으로 가는 평문 DNS(53) — 암호화 DNS 규칙을 우회하는 누출이므로 — 와, 서버 이름이 한 패킷에 그대로 보이는 QUIC(UDP 443). 브라우저는 QUIC이 안 되면 TCP로 되돌아간다. 멀티캐스트·루프백·링크로컬 주소와 ICMP(핑)는 중계하지 않는다. "IPv6 누출 방지"가 켜져 있으면 IPv6는 즉시 거절한다.
+- 연결 수 상한 TCP 512 / UDP 256, 연결당 버퍼 상향 64 KiB·하향 128 KiB. 유휴 30분(반쯤 닫힌 연결은 5분) 후 정리한다.
+- **실패하면 알린다.** 켜진 상태에서의 자체 점검은 DNS 점검에 더해, 이 앱이 보호 안 된 일반 소켓으로 선택한 DNS 서버의 TLS 포트에 실제로 접속해 인증서·호스트명이 맞는 핸드셰이크를 마쳐야 통과한다(터널→중계→서버 전 구간). 실패하면 "보호 활성화" 대신 오류를 보인다. 소켓을 `protect()`하지 못하면 연결하지 않는다(터널로 되돌아가 루프가 생기는 것보다 낫다).
+
+한계: 필터가 패킷을 모아서 읽거나 IP·SNI 외의 방식으로 막는 통신사에서는 효과가 없다. 모든 통신이 앱을 거쳐 배터리·속도에 영향이 있다.
 
 ## 4. "보호 활성화"의 조건
 
@@ -119,20 +139,24 @@ TUN 읽기 → IP 파싱(v4/v6) → UDP/TCP 53, 목적지=가상 DNS?
 
 | 항목 | 결과 |
 |---|---|
-| 순수 JVM 엔진 컴파일 (`-Werror`, Kotlin 2.0.21, JDK 21) + JUnit | **검증됨: 151개 통과** (`tool/test_core.sh`) |
+| 순수 JVM 엔진 컴파일 (`-Werror`, Kotlin 2.0.21, JDK 21) + JUnit | **검증됨: 187개 통과** (`tool/test_core.sh`) |
+| 접속 우회 중계를 **실제 리눅스 TCP/IP 스택**으로 시험(네트워크 네임스페이스 + TUN, `tool/tests/tun_bridge.c`) | **검증됨**: 소량·1 MiB 에코, 8 MiB 다운로드(서버가 먼저 닫음), 4 MiB 업로드+반쯤 닫힘, 닫힌 포트 거절, 서버 RST 전달, 40개 동시 연결, **패킷 손실 4% 양방향 6가지 패턴**, 앱 수신 창이 닫힌 느린 다운로드, UDP 양방향, 평문 DNS·QUIC 거절 (`RelayKernelTest`, root 또는 sudo 필요, 아니면 건너뜀) |
+| 서버 이름이 **실제로 여러 TCP 세그먼트로 갈라져** 나가는지 | **검증됨**: 루프백에서 패킷을 직접 관찰해 세그먼트 크기(2바이트·이름 중간·나머지)와 "어느 세그먼트에도 이름 전체가 없음"을 확인, 분할을 끈 대조 시험은 한 세그먼트 (`RelayKernelTest`, AF_PACKET이라 root 필요) |
 | 엔진을 Kotlin 언어 1.8 / 1.9 로 컴파일 | **검증됨** (Flutter 템플릿의 Kotlin 버전 차이 대비) |
 | 엔진의 JDK 9+ 전용 API 사용(안드로이드에 없음) | **검증됨**: grep 결과 없음 |
 | 로컬 TLS 서버 대상 DoH/DoT 통합(정상·호스트명 불일치·타임아웃·변조 응답) | **검증됨** (테스트 내 가짜 서버, 임시 인증서) |
 | 가짜 TUN 왕복(UDP/TCP·IPv4/IPv6·TC 재시도) | **검증됨** (`TunnelE2ETest`) |
 | Android 계층(`platform/`) 컴파일 | **검증됨**: 실제 Android SDK(compileSdk 36)로 CI에서 디버그 APK·릴리스 AAB가 빌드됨. 로컬 `tool/check_android_layer.sh`는 스텁 기준이라 참고용 |
 | 빌드 스크립트의 파일 복사·`minSdk` 패치·서명 블록·재실행·실패 경로 | **검증됨**: 가짜 `flutter`로 시험했고, CI 첫 실행에서 서명 블록(`java.util.Properties`)의 Gradle 컴파일 오류가 드러나 import 방식으로 고쳐 통과(로컬 Gradle 8.14.3으로 재현·수정 확인) |
-| Dart 코드 (`flutter analyze`, `flutter test`) | **검증됨**(CI, Flutter 3.50.3): 경고·오류 0개, 정보 21개(`package:flutter/material.dart` 폐기 안내), 테스트 91개 통과 |
+| Dart 코드 (`flutter analyze`, `flutter test`) | **검증됨**(CI, Flutter 3.50.3): 경고·오류 0개, 정보 21개(`package:flutter/material.dart` 폐기 안내), 테스트 95개 통과(접속 우회 화면 시험을 더하면 늘어남) |
 | 디버그 APK / 릴리스 AAB | **CI에서 빌드됨**(실행 50317899956). 매니페스트(`aapt2`): 패키지 `app.crocodile.crocodile_https`, `CrocodileVpnService` 선언 확인. debug 키 서명이라 Play 업로드 불가 |
 | 실기기: VPN DNS 적용, DNS·IPv6 누출, 전환, 비공개 DNS, 상시 VPN, FGS | **미검증** — 절차는 [DEVICE_TEST.md](DEVICE_TEST.md) |
 | 실서버(Cloudflare/Google/Quad9/AdGuard) 연결 | **미검증** |
+| 접속 우회가 **실제 통신사 필터를 통과하는지**, 실기기에서의 속도·배터리·`protect(SocketChannel.socket())` 동작 | **미검증** — 필터가 있는 망에서만 확인 가능. [DEVICE_TEST.md](DEVICE_TEST.md) 9단계 |
 
 ## 11. 알려진 한계
 
+- 접속 우회(§3a)를 켜면 모든 통신이 이 앱을 거친다. 통신 내용은 읽지 않지만, 앱이 멈추면 인터넷이 끊긴다. 그래서 기본은 꺼짐이다.
 - IP 주소를 숨기지 않는다. DNS 보호 앱이며 화면에서도 그렇게 주장하지 않는다.
 - 자체 DNS 주소를 쓰거나 앱 내부 DoH를 쓰는 앱(브라우저의 보안 DNS 등)은 시스템 DNS를 쓰지 않으므로 이 앱을 거치지 않는다.
 - Android의 엄격한 **비공개 DNS**가 켜져 있으면 VPN DNS가 무시된다. 연결 시 감지해 오류로 알린다.

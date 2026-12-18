@@ -143,6 +143,7 @@ class DnsSettings {
     required this.blockTrackers,
     required this.blockResponse,
     required this.blockIpv6,
+    required this.connectionBypass,
     required this.recentBlockedEnabled,
     required this.userBlock,
     required this.userAllow,
@@ -166,6 +167,7 @@ class DnsSettings {
       blockTrackers: asBool(m['blockTrackers'], 'blockTrackers'),
       blockResponse: BlockResponse.fromWire(m['blockMode']),
       blockIpv6: asBool(m['blockIpv6'], 'blockIpv6'),
+      connectionBypass: asBool(m['connectionBypass'], 'connectionBypass'),
       recentBlockedEnabled:
           asBool(m['recentBlockedEnabled'], 'recentBlockedEnabled'),
       userBlock: strings('userBlock'),
@@ -182,6 +184,9 @@ class DnsSettings {
   final bool blockTrackers;
   final BlockResponse blockResponse;
   final bool blockIpv6;
+
+  /// Experimental: every connection is relayed by the app and the first TLS record is sent in several segments.
+  final bool connectionBypass;
   final bool recentBlockedEnabled;
   final List<String> userBlock;
   final List<String> userAllow;
@@ -324,6 +329,10 @@ class ConnectionStats {
     required this.malformed,
     required this.dropped,
     required this.averageLatency,
+    this.relayConnections = 0,
+    this.relayFailures = 0,
+    this.relaySplits = 0,
+    this.relayActive = 0,
   });
 
   factory ConnectionStats.fromMap(Object? raw) {
@@ -336,6 +345,10 @@ class ConnectionStats {
       malformed: asInt(m['malformed'], 'malformed'),
       dropped: asInt(m['dropped'], 'dropped'),
       averageLatency: millisToDuration(m['averageLatencyMs']),
+      relayConnections: _countOrZero(m['relayConnections']),
+      relayFailures: _countOrZero(m['relayFailures']),
+      relaySplits: _countOrZero(m['relaySplits']),
+      relayActive: _countOrZero(m['relayActive']),
     );
   }
 
@@ -346,6 +359,16 @@ class ConnectionStats {
   final int malformed;
   final int dropped;
   final Duration? averageLatency;
+
+  /// Connections opened through the connection bypass (all zero while it is off).
+  final int relayConnections;
+  final int relayFailures;
+  final int relaySplits;
+  final int relayActive;
+
+  bool get relayUsed => relayConnections > 0 || relayFailures > 0 || relayActive > 0;
+
+  static int _countOrZero(Object? v) => v is num ? v.toInt() : 0;
 }
 
 /// Why an upstream exchange failed, in words for the UI.

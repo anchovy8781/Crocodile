@@ -27,6 +27,7 @@ Map<String, Object?> sampleServerMap(
 Map<String, Object?> sampleBundleMap({
   bool blockAds = true,
   bool blockIpv6 = false,
+  bool connectionBypass = false,
   bool protectionActive = false,
   String providerId = 'cloudflare',
   List<Map<String, Object?>> customServers = const [],
@@ -43,6 +44,7 @@ Map<String, Object?> sampleBundleMap({
       'blockTrackers': true,
       'blockMode': 'nullIp',
       'blockIpv6': blockIpv6,
+      'connectionBypass': connectionBypass,
       'recentBlockedEnabled': false,
       'userBlock': ['ads.example.com'],
       'userAllow': <String>[],
@@ -86,6 +88,7 @@ Map<String, Object?> sampleStatsMap({
   bool measured = true,
   bool recentEnabled = false,
   List<Map<String, Object?>> recent = const [],
+  bool relay = false,
 }) =>
     <String, Object?>{
       'running': running,
@@ -99,6 +102,12 @@ Map<String, Object?> sampleStatsMap({
         'truncated': 0,
         'overloaded': 0,
         'averageLatencyMs': measured ? 42.0 : null,
+        if (relay) ...<String, Object?>{
+          'relayConnections': 321,
+          'relayFailures': 4,
+          'relaySplits': 300,
+          'relayActive': 17,
+        },
       },
       'servers': <Object?>[
         <String, Object?>{

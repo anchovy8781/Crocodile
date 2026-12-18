@@ -11,6 +11,7 @@ import app.crocodile.crocodile_https.engine.core.EngineStats
 import app.crocodile.crocodile_https.engine.core.DnsResolver
 import app.crocodile.crocodile_https.engine.core.BoundedExecutor
 import app.crocodile.crocodile_https.engine.core.TunnelEngine
+import app.crocodile.crocodile_https.engine.relay.RelayEngine
 import app.crocodile.crocodile_https.engine.settings.AppSettings
 import app.crocodile.crocodile_https.engine.settings.ServerPlan
 import app.crocodile.crocodile_https.engine.upstream.DefaultTlsFactory
@@ -31,7 +32,10 @@ internal class ProtectionSession private constructor(
     val executor: ThreadPoolExecutor,
     /** Whether the tunnel was built with the "all IPv6 goes into the tunnel" route. Only a reconnect can change that. */
     private val tunnelBlocksIpv6: Boolean,
+    /** Whether the tunnel was built with default routes for the connection bypass. Only a reconnect can change that. */
+    private val tunnelBypass: Boolean,
 ) {
+    @Volatile var relay: RelayEngine? = null
     @Volatile var device: AndroidTunDevice? = null
     @Volatile var engine: TunnelEngine? = null
     @Volatile var monitor: DnsPathMonitor? = null
@@ -43,13 +47,14 @@ internal class ProtectionSession private constructor(
         resolver.blockMode = next.blockMode
         stats.recent.setEnabled(next.recentBlockedEnabled)
         settings = next
-        return next.blockIpv6 != tunnelBlocksIpv6
+        return next.blockIpv6 != tunnelBlocksIpv6 || next.connectionBypass != tunnelBypass
     }
 
     /** Idempotent. Every step is attempted even if an earlier one fails. */
     fun close() {
         step("stop network monitor") { monitor?.stop() }
         step("stop engine") { engine?.stop() }
+        step("stop relay") { relay?.stop() }
         step("close TUN") { device?.close() }
         step("stop workers") { executor.shutdownNow() }
         step("close transport") { transport.close() }
@@ -74,7 +79,7 @@ internal class ProtectionSession private constructor(
             val resolver = DnsResolver(pool, transport, blocker, stats)
             resolver.blockMode = settings.blockMode
             val executor = BoundedExecutor.create(threads = 8, queue = 256, namePrefix = "crocodile-dns")
-            return ProtectionSession(settings, stats, pool, transport, blocker, resolver, executor, settings.blockIpv6)
+            return ProtectionSession(settings, stats, pool, transport, blocker, resolver, executor, settings.blockIpv6, settings.connectionBypass)
         }
     }
 }

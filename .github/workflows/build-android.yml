@@ -29,8 +29,17 @@ jobs:
         run: |
           curl -fsSL -o /tmp/gradle.zip https://services.gradle.org/distributions/gradle-8.14.3-bin.zip
           sudo unzip -q /tmp/gradle.zip -d /opt
-      - name: Run engine tests
-        run: tool/test_core.sh
+      # The connection-bypass relay is tested against the real Linux TCP/IP stack (a TUN device inside a
+      # network namespace) and the on-wire segmentation of the TLS hello is observed with AF_PACKET. Both
+      # need root; the job fails instead of skipping those tests when the runner cannot provide it.
+      - name: Run engine tests (as root, kernel tests required)
+        run: |
+          if [ ! -c /dev/net/tun ]; then
+            sudo mkdir -p /dev/net
+            sudo mknod /dev/net/tun c 10 200
+            sudo chmod 666 /dev/net/tun
+          fi
+          sudo --preserve-env env "PATH=$PATH" CROCODILE_REQUIRE_KERNEL_TESTS=1 tool/test_core.sh
 
   build:
     name: Flutter analyze, test, build

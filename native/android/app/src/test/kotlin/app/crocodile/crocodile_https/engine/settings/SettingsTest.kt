@@ -31,7 +31,7 @@ class SettingsTest {
         val s = AppSettings(
             providerId = "quad9", preferDot = true, providerFailover = true,
             customServers = listOf(custom.copy(path = "/dns-query")), selectedCustomId = null,
-            blockAds = false, blockTrackers = true, blockMode = BlockMode.NXDOMAIN, blockIpv6 = true,
+            blockAds = false, blockTrackers = true, blockMode = BlockMode.NXDOMAIN, blockIpv6 = true, connectionBypass = true,
             recentBlockedEnabled = true, userBlock = listOf("a.example.com", "b.example.org"), userAllow = listOf("ok.example.com"),
         )
         assertEquals(s, SettingsCodec.decode(SettingsCodec.encode(s)))
@@ -111,10 +111,19 @@ class SettingsTest {
     }
 
     @Test
-    fun onlyTheIpv6SwitchRequiresRebuildingTheTunnel() {
+    fun onlyTheIpv6AndBypassSwitchesRequireRebuildingTheTunnel() {
         val a = AppSettings()
         assertFalse(a.needsTunnelRebuild(a.copy(providerId = "google", blockAds = false, blockMode = BlockMode.NXDOMAIN)))
         assertTrue(a.needsTunnelRebuild(a.copy(blockIpv6 = true)))
+        assertTrue(a.needsTunnelRebuild(a.copy(connectionBypass = true)))
+    }
+
+    @Test
+    fun theConnectionBypassIsOffByDefaultAndOnlyAnExactTrueTurnsItOn() {
+        assertFalse(AppSettings().connectionBypass)
+        assertFalse(SettingsCodec.decode(emptyMap()).connectionBypass)
+        assertFalse(SettingsCodec.decode(mapOf("connectionBypass" to "yes")).connectionBypass)
+        assertTrue(SettingsCodec.decode(mapOf("connectionBypass" to "true")).connectionBypass)
     }
 
     @Test

@@ -11,6 +11,11 @@ import android.os.ParcelFileDescriptor
 import app.crocodile.crocodile_https.MainActivity
 import app.crocodile.crocodile_https.engine.block.RulesBuilder
 import app.crocodile.crocodile_https.engine.core.DnsTunnelProcessor
+import app.crocodile.crocodile_https.engine.core.PacketHandler
+import app.crocodile.crocodile_https.engine.relay.RelayConfig
+import app.crocodile.crocodile_https.engine.relay.RelayEngine
+import app.crocodile.crocodile_https.engine.relay.RelayTunnelProcessor
+import app.crocodile.crocodile_https.engine.settings.ServerPlan
 import app.crocodile.crocodile_https.engine.core.EngineLog
 import app.crocodile.crocodile_https.engine.core.EngineState
 import app.crocodile.crocodile_https.engine.core.EngineStatus
@@ -142,10 +147,22 @@ class CrocodileVpnService : VpnService() {
             }
             val device = AndroidTunDevice(pfd)
             session.device = device
-            val processor = DnsTunnelProcessor(
-                TunnelAddresses.virtualDns(), session.resolver, TunPacketSink(device), session.stats, session.executor,
+            val sink = TunPacketSink(device)
+            val dnsProcessor = DnsTunnelProcessor(
+                TunnelAddresses.virtualDns(), session.resolver, sink, session.stats, session.executor,
             )
-            val engine = TunnelEngine(device, processor) { error -> onEngineFatal(error) }
+            val handler: PacketHandler = if (settings.connectionBypass) {
+                val relay = RelayEngine(
+                    ProtectingConnector, sink, session.stats, RelayConfig(blockIpv6 = settings.blockIpv6),
+                    onFatal = { error -> onEngineFatal(error) },
+                )
+                session.relay = relay
+                relay.start()
+                RelayTunnelProcessor(TunnelAddresses.virtualDns(), dnsProcessor, relay)
+            } else {
+                dnsProcessor
+            }
+            val engine = TunnelEngine(device, handler) { error -> onEngineFatal(error) }
             session.engine = engine
             engine.start()
             val monitor = DnsPathMonitor(this) { scheduleLinkCheck() }
@@ -153,7 +170,11 @@ class CrocodileVpnService : VpnService() {
             monitor.start()
 
             val verifier = AndroidTunnelVerifier(session.stats, monitor, isCancelled)
-            when (val result = SelfCheck(session.resolver, verifier).run()) {
+            val selfCheck = SelfCheck(session.resolver, verifier)
+            if (settings.connectionBypass) {
+                ServerPlan.build(settings).firstOrNull()?.let { selfCheck.relayProbe = RelayPathProbe(it, isCancelled) }
+            }
+            when (val result = selfCheck.run()) {
                 is SelfCheckResult.Failed -> if (!isCancelled()) failAndTeardown(result.reason)
                 is SelfCheckResult.Passed -> {
                     if (isCancelled()) return
@@ -188,8 +209,15 @@ class CrocodileVpnService : VpnService() {
                     PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
                 ),
             )
-        // Every IPv6 packet goes into the tunnel, where it is dropped: apps fall back to IPv4 and cannot leak over IPv6.
-        if (settings.blockIpv6) builder.addRoute("::", 0)
+        if (settings.connectionBypass) {
+            // Connection bypass: every connection of every app goes into the tunnel, where the relay carries it over
+            // protected sockets (IPv6 included; with "block IPv6" the relay refuses it so apps fall back to IPv4).
+            builder.addRoute("0.0.0.0", 0)
+            builder.addRoute("::", 0)
+        } else if (settings.blockIpv6) {
+            // Every IPv6 packet goes into the tunnel, where it is dropped: apps fall back to IPv4 and cannot leak over IPv6.
+            builder.addRoute("::", 0)
+        }
         // Otherwise the VPN would be treated as a metered network by every app.
         if (Build.VERSION.SDK_INT >= 29) builder.setMetered(false)
         return builder.establish()

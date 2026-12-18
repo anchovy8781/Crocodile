@@ -257,6 +257,41 @@ class ResolverStateTest {
         assertTrue(r is SelfCheckResult.Failed)
     }
 
+    @Test
+    fun aFailingRelayProbeFailsTheSelfCheckEvenWhenDnsWorks() {
+        transport.handlers["one"] = { TestDns.answerA(it) }
+        val check = SelfCheck(resolver(doh1)) { null }
+        check.relayProbe = RelayProbe { "접속 우회 실패" }
+        val r = check.run()
+        assertTrue(r is SelfCheckResult.Failed)
+        assertEquals("접속 우회 실패", (r as SelfCheckResult.Failed).reason)
+    }
+
+    @Test
+    fun aPassingRelayProbeKeepsTheSelfCheckPassing() {
+        transport.handlers["one"] = { TestDns.answerA(it) }
+        val check = SelfCheck(resolver(doh1)) { null }
+        check.relayProbe = RelayProbe { null }
+        assertTrue(check.run() is SelfCheckResult.Passed)
+    }
+
+    @Test
+    fun aCrashingRelayProbeIsAFailureNotAnActivation() {
+        transport.handlers["one"] = { TestDns.answerA(it) }
+        val check = SelfCheck(resolver(doh1)) { null }
+        check.relayProbe = RelayProbe { throw IllegalStateException("boom") }
+        assertTrue(check.run() is SelfCheckResult.Failed)
+    }
+
+    @Test
+    fun theRelayProbeIsNotRunWhenDnsAlreadyFailed() {
+        var called = false
+        val check = SelfCheck(resolver(doh1)) { null }
+        check.relayProbe = RelayProbe { called = true; null }
+        assertTrue(check.run() is SelfCheckResult.Failed) // no handler: the upstream is unreachable
+        assertFalse(called)
+    }
+
     // ------------------------------------------------------------ state machine
 
     @Test
