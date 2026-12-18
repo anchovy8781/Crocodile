@@ -103,6 +103,16 @@ class ListsTest {
     }
 
     @Test
+    fun defaultLimitAcceptsListsLargerThanEightMegabytes() {
+        val line = "ads12345.example.com\n"
+        val nine = line.repeat(9 * 1024 * 1024 / line.length + 1)
+        assertTrue(nine.length > 8 * 1024 * 1024)
+        val port = start { it.text("/nine", nine) }
+        val withDefaultLimit = ListDownloader(TestTls.trustingClientContext(), timeoutMs = 10_000)
+        assertEquals(nine.length, withDefaultLimit.download("https://localhost:$port/nine").length)
+    }
+
+    @Test
     fun rejectsServersWithUntrustedCertificates() {
         val port = start { it.text("/list.txt", "x.example.com") }
         try { ListDownloader(timeoutMs = 3000).download("https://localhost:$port/list.txt"); fail() } catch (_: IOException) {}

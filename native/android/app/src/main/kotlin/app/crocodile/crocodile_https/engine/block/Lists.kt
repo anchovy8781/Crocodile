@@ -34,7 +34,7 @@ object RulesBuilder {
  */
 class ListDownloader(
     private val sslContext: SSLContext? = null,
-    private val maxBytes: Int = 8 * 1024 * 1024,
+    private val maxBytes: Int = 16 * 1024 * 1024,
     private val timeoutMs: Int = 15_000,
 ) {
     @Throws(IOException::class)

@@ -101,7 +101,9 @@ class CrocodileVpnService : VpnService() {
     }
 
     private fun enterForeground(): Boolean = try {
-        val notification = Notifications.status(this, "연결 준비 중…")
+        // A repeated start request while protection is already running must not overwrite the
+        // notification with "preparing": it shows the text of the state the machine is really in.
+        val notification = Notifications.status(this, notificationText(machine.current()))
         if (Build.VERSION.SDK_INT >= 34) {
             startForeground(Notifications.ID_STATUS, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         } else {
@@ -254,18 +256,28 @@ class CrocodileVpnService : VpnService() {
         stopSelf(startId)
     }
 
+    private fun notificationText(status: EngineStatus): String = when (status.state) {
+        EngineState.CONNECTING -> "연결 중…"
+        EngineState.ACTIVE -> "보호 활성화" + (status.serverName?.let { " · $it" } ?: "")
+        else -> "연결 준비 중…"
+    }
+
     private fun onStatus(status: EngineStatus) {
-        val text = when (status.state) {
-            EngineState.PREPARING -> "연결 준비 중…"
-            EngineState.CONNECTING -> "연결 중…"
-            EngineState.ACTIVE -> "보호 활성화" + (status.serverName?.let { " · $it" } ?: "")
-            else -> return
+        if (status.state != EngineState.PREPARING && status.state != EngineState.CONNECTING &&
+            status.state != EngineState.ACTIVE
+        ) {
+            return
         }
         try {
-            Notifications.updateStatus(this, text)
+            Notifications.updateStatus(this, notificationText(status))
         } catch (e: RuntimeException) {
             EngineLog.warn("updating the notification failed", e)
         }
+    }
+
+    /** Posts the status notification again with the state the machine is in now. Call on the main thread. */
+    fun refreshNotification() {
+        onStatus(machine.current())
     }
 
     private fun post(task: () -> Unit) {

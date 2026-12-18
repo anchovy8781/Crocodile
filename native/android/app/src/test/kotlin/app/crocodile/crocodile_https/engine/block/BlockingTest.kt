@@ -52,6 +52,71 @@ class BlockingTest {
     }
 
     @Test
+    fun readsTheLayoutOfCommonlyUsedHostsAndAdGuardLists() {
+        // Layout of a unified hosts file: loopback block first, then a long run of 0.0.0.0 entries.
+        val hosts = """
+            # Title: Example unified hosts
+            # Last updated: 2026-12-01
+            127.0.0.1 localhost
+            127.0.0.1 localhost.localdomain
+            127.0.0.1 local
+            255.255.255.255 broadcasthost
+            ::1 localhost
+            ::1 ip6-localhost
+            0.0.0.0 0.0.0.0
+
+            # Start of entries
+            0.0.0.0 ads.tracker-one.example
+            0.0.0.0 metrics.tracker-two.example
+            # [Example Group]
+            0.0.0.0 banner.adnet-three.example
+        """.trimIndent()
+        val h = BlocklistParser.parse(hosts)
+        assertEquals(3, h.block.exact.size)
+        assertTrue(h.block.matches("ads.tracker-one.example"))
+        assertTrue(h.block.matches("banner.adnet-three.example"))
+        assertFalse(h.block.matches("localhost"))
+        assertFalse(h.block.matches("tracker-one.example"))
+
+        // Layout of an AdGuard DNS filter: header comments, plain ||domain^ rules, exceptions, and rules
+        // that carry options or patterns and therefore cannot be applied by a DNS-level blocker.
+        val adguard = """
+            ! Title: Example DNS filter
+            ! Version: 2026.12.01
+            ||ads.network-one.example^
+            ||network-two.example^
+            @@||safe.network-two.example^
+            ||network-three.example^${'$'}important
+            ||network-four.example^${'$'}dnsrewrite=0.0.0.0
+            /^ad[0-9]+\.example\.com${'$'}/
+            ||*.wild.example^
+        """.trimIndent()
+        val a = BlocklistParser.parse(adguard)
+        assertTrue(a.block.matches("ads.network-one.example"))
+        assertTrue(a.block.matches("x.network-two.example"))
+        assertTrue(a.allow.matches("safe.network-two.example"))
+        // Rules that need more than a domain are skipped, not approximated.
+        assertFalse(a.block.matches("network-three.example"))
+        assertFalse(a.block.matches("network-four.example"))
+        assertEquals(4, a.skipped)
+    }
+
+    @Test
+    fun parsesAListOfOneHundredFiftyThousandDomainsQuicklyAndMatchesThem() {
+        val text = buildString {
+            for (i in 0 until 150_000) append("0.0.0.0 host").append(i).append(".ads.example\n")
+        }
+        val start = System.nanoTime()
+        val r = BlocklistParser.parse(text)
+        val ms = (System.nanoTime() - start) / 1_000_000
+        assertEquals(150_000, r.block.size)
+        assertFalse(r.truncated)
+        assertTrue(r.block.matches("host149999.ads.example"))
+        assertFalse(r.block.matches("host150000.ads.example"))
+        assertTrue("parsing took $ms ms", ms < 10_000)
+    }
+
+    @Test
     fun suffixMatchingRespectsLabelBoundaries() {
         val set = BlocklistParser.parse("example.com").block
         assertTrue(set.matches("example.com"))

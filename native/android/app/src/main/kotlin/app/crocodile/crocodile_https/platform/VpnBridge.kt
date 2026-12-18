@@ -188,6 +188,16 @@ internal class VpnBridge(private val activity: Activity, messenger: BinaryMessen
         }
     }
 
+    /**
+     * The status notification is posted while the permission dialog may still be open. Android drops
+     * updates made until the permission is granted, so the text would stay at its first value
+     * ("연결 준비 중…") although protection is already active. Post it again with the current state.
+     */
+    fun onRequestPermissionsResult(requestCode: Int) {
+        if (requestCode != REQUEST_NOTIFICATIONS) return
+        ProtectionHub.vpnService()?.refreshNotification()
+    }
+
     /** Without it the foreground notification is hidden (the service still runs). Asked once, never blocks connecting. */
     private fun askForNotificationsOnce() {
         if (Build.VERSION.SDK_INT < 33 || askedForNotifications) return

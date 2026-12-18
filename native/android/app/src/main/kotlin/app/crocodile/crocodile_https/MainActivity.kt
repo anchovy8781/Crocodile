@@ -25,4 +25,13 @@ class MainActivity : FlutterActivity() {
         if (bridge?.onActivityResult(requestCode, resultCode) == true) return
         super.onActivityResult(requestCode, resultCode, data)
     }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        bridge?.onRequestPermissionsResult(requestCode)
+    }
 }

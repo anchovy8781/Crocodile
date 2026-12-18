@@ -1,5 +1,7 @@
+import 'package:crocodile_https/core/settings/list_presets.dart';
 import 'package:crocodile_https/core/settings/settings_controller.dart';
 import 'package:crocodile_https/core/settings/settings_gateway.dart';
+import 'package:crocodile_https/core/settings/settings_models.dart';
 import 'package:crocodile_https/core/vpn/vpn_gateway.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -281,6 +283,65 @@ void main() {
 
       expect(find.byType(AlertDialog), findsOneWidget);
       expect(find.text('보호가 켜진 상태에서만 목록을 가져올 수 있습니다.'), findsOneWidget);
+    });
+
+    testWidgets(
+        'the ad list dialog suggests lists; picking one only fills in the address',
+        (tester) async {
+      final fake = await openBlocking(tester);
+
+      await tester.tap(find.byTooltip('가져오기').first);
+      await settle(tester);
+      for (final preset in adListPresets) {
+        expect(find.text(preset.name), findsOneWidget);
+      }
+
+      await tester.tap(find.text(adListPresets.first.name));
+      await settle(tester);
+
+      final field = tester.widget<TextField>(find.byType(TextField));
+      expect(field.controller!.text, adListPresets.first.url);
+      // Nothing is downloaded by picking a suggestion.
+      expect(fake.imports, isEmpty);
+
+      await tester.tap(find.widgetWithText(FilledButton, '가져오기'));
+      await settle(tester);
+      expect(fake.imports.single.kind, ListKind.ads);
+      expect(fake.imports.single.url, adListPresets.first.url);
+    });
+
+    testWidgets('the tracker list dialog has no suggestions', (tester) async {
+      await openBlocking(tester);
+
+      await tester.tap(find.byTooltip('가져오기').at(1));
+      await settle(tester);
+
+      expect(find.byType(AlertDialog), findsOneWidget);
+      for (final preset in adListPresets) {
+        expect(find.text(preset.name), findsNothing);
+      }
+    });
+
+    testWidgets('a notice says the sample list blocks little until a list is imported',
+        (tester) async {
+      await openBlocking(tester);
+      expect(find.textContaining('수십 개뿐인 샘플 목록'), findsOneWidget);
+
+      await tester.tap(find.byTooltip('가져오기').first);
+      await settle(tester);
+      await tester.enterText(
+        find.byType(TextField),
+        'https://lists.example.test/ads.txt',
+      );
+      await tester.tap(find.widgetWithText(FilledButton, '가져오기'));
+      await settle(tester);
+
+      expect(find.textContaining('수십 개뿐인 샘플 목록'), findsNothing);
+    });
+
+    testWidgets('says what DNS blocking cannot do', (tester) async {
+      await openBlocking(tester);
+      expect(find.textContaining('유튜브 영상 광고'), findsOneWidget);
     });
   });
 

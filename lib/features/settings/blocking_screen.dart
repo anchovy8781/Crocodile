@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../../core/format/formatters.dart';
+import '../../core/settings/list_presets.dart';
 import '../../core/settings/settings_controller.dart';
 import '../../core/settings/settings_models.dart';
 import '../../core/theme/app_colors.dart';
@@ -27,6 +28,7 @@ class BlockingScreen extends StatelessWidget {
       context: context,
       builder: (_) => _ImportDialog(
         kind: kind,
+        presets: kind == ListKind.ads ? adListPresets : const [],
         submit: (url) => controller.importList(kind, url),
       ),
     );
@@ -80,6 +82,12 @@ class BlockingScreen extends StatelessWidget {
           return ListView(
             padding: const EdgeInsets.only(bottom: 24),
             children: [
+              if (bundle.listInfo(ListKind.ads) == null)
+                const NoticeBanner(
+                  message: '지금은 광고 도메인이 수십 개뿐인 샘플 목록만 쓰고 있어 대부분의 '
+                      '광고는 막히지 않습니다. 아래 "광고 차단 목록"의 가져오기 버튼에서 '
+                      '추천 목록을 고르면 수만 개 도메인을 차단합니다.',
+                ),
               const SectionHeader('차단된 도메인의 응답'),
               for (final response in BlockResponse.values)
                 ListTile(
@@ -127,6 +135,17 @@ class BlockingScreen extends StatelessWidget {
                   '상태에서만 가져올 수 있으며, 목록 서버 주소도 암호화 DNS로 '
                   '조회됩니다. 가져온 목록은 이 기기에만 저장되고, 직접 가져오기를 '
                   '누를 때만 내려받습니다.',
+                  style: textTheme.bodySmall?.copyWith(
+                    color: AppColors.textTertiary,
+                  ),
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
+                child: Text(
+                  'DNS 차단은 광고 서버의 주소만 막습니다. 유튜브 영상 광고처럼 '
+                  '콘텐츠와 같은 서버에서 오는 광고나 일부 앱 안의 광고는 막지 '
+                  '못합니다.',
                   style: textTheme.bodySmall?.copyWith(
                     color: AppColors.textTertiary,
                   ),
@@ -181,9 +200,16 @@ class BlockingScreen extends StatelessWidget {
 }
 
 class _ImportDialog extends StatefulWidget {
-  const _ImportDialog({required this.kind, required this.submit});
+  const _ImportDialog({
+    required this.kind,
+    required this.presets,
+    required this.submit,
+  });
 
   final ListKind kind;
+
+  /// Suggested lists. Picking one fills in the address and nothing more.
+  final List<ListPreset> presets;
 
   /// Returns an error message to show in the dialog, or null when imported.
   final Future<String?> Function(String url) submit;
@@ -222,35 +248,58 @@ class _ImportDialogState extends State<_ImportDialog> {
 
   @override
   Widget build(BuildContext context) {
+    final textTheme = Theme.of(context).textTheme;
+
     return AlertDialog(
       title: Text('${widget.kind.label} 가져오기'),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          TextField(
-            controller: _url,
-            enabled: !_busy,
-            autocorrect: false,
-            keyboardType: TextInputType.url,
-            decoration: const InputDecoration(
-              labelText: '목록 주소 (https://...)',
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (widget.presets.isNotEmpty) ...[
+              Text(
+                '추천 목록 (누르면 주소가 입력됩니다)',
+                style: textTheme.labelMedium?.copyWith(
+                  color: AppColors.textTertiary,
+                ),
+              ),
+              for (final preset in widget.presets)
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  dense: true,
+                  enabled: !_busy,
+                  title: Text(preset.name),
+                  subtitle: Text(preset.description),
+                  onTap: () => setState(() {
+                    _url.text = preset.url;
+                    _error = null;
+                  }),
+                ),
+              const SizedBox(height: 8),
+            ],
+            TextField(
+              controller: _url,
+              enabled: !_busy,
+              autocorrect: false,
+              keyboardType: TextInputType.url,
+              decoration: const InputDecoration(
+                labelText: '목록 주소 (https://...)',
+              ),
             ),
-          ),
-          if (_busy) ...[
-            const SizedBox(height: 16),
-            const LinearProgressIndicator(),
+            if (_busy) ...[
+              const SizedBox(height: 16),
+              const LinearProgressIndicator(),
+            ],
+            if (_error != null) ...[
+              const SizedBox(height: 12),
+              Text(
+                _error!,
+                style: textTheme.bodySmall?.copyWith(color: AppColors.error),
+              ),
+            ],
           ],
-          if (_error != null) ...[
-            const SizedBox(height: 12),
-            Text(
-              _error!,
-              style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                    color: AppColors.error,
-                  ),
-            ),
-          ],
-        ],
+        ),
       ),
       actions: [
         TextButton(
