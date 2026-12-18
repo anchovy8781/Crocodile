@@ -152,7 +152,9 @@ elif [[ "$GRADLE_FILE" == "$KTS" ]]; then
 // Release signing from android/key.properties (storeFile, storePassword, keyAlias, keyPassword).
 // The file and the keystore are never committed (see .gitignore). Without them the release build
 // keeps the template's debug signing, which is not valid for Play Store upload.
-val crocodileKeyProps = java.util.Properties().apply {
+// (java.util.Properties is imported at the top of this file by tool/build_android.sh. Writing the
+// fully qualified name here does not compile: `java` resolves to the Java plugin extension.)
+val crocodileKeyProps = Properties().apply {
     val f = rootProject.file("key.properties")
     if (f.exists()) f.inputStream().use { load(it) }
 }
@@ -205,6 +207,17 @@ if (crocodileKeyProps.getProperty("storeFile") != null) {
 // CROCODILE-SIGNING-END
 GROOVY_BLOCK
   echo "signing block appended"
+fi
+
+# A Kotlin script accepts `import` only at the top of the file, so it cannot be part of the block
+# appended above. Idempotent: added once, also when an older run left the block without it.
+if [[ "$GRADLE_FILE" == "$KTS" ]] && grep -q "$SIGN_MARK" "$GRADLE_FILE" \
+   && ! grep -q '^import java\.util\.Properties$' "$GRADLE_FILE"; then
+  IMPORT_TMP="$(mktemp)"
+  { echo 'import java.util.Properties'; echo; cat "$GRADLE_FILE"; } > "$IMPORT_TMP"
+  cat "$IMPORT_TMP" > "$GRADLE_FILE"
+  rm -f "$IMPORT_TMP"
+  echo "import java.util.Properties added at the top of $GRADLE_FILE"
 fi
 
 if [[ -f android/key.properties ]]; then
