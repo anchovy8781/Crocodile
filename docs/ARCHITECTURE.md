@@ -140,16 +140,16 @@ TUN 읽기 → IP 파싱(v4/v6) → UDP/TCP 53, 목적지=가상 DNS?
 | 항목 | 결과 |
 |---|---|
 | 순수 JVM 엔진 컴파일 (`-Werror`, Kotlin 2.0.21, JDK 21) + JUnit | **검증됨: 187개 통과** (`tool/test_core.sh`) |
-| 접속 우회 중계를 **실제 리눅스 TCP/IP 스택**으로 시험(네트워크 네임스페이스 + TUN, `tool/tests/tun_bridge.c`) | **검증됨**: 소량·1 MiB 에코, 8 MiB 다운로드(서버가 먼저 닫음), 4 MiB 업로드+반쯤 닫힘, 닫힌 포트 거절, 서버 RST 전달, 40개 동시 연결, **패킷 손실 4% 양방향 6가지 패턴**, 앱 수신 창이 닫힌 느린 다운로드, UDP 양방향, 평문 DNS·QUIC 거절 (`RelayKernelTest`, root 또는 sudo 필요, 아니면 건너뜀) |
+| 접속 우회 중계를 **실제 리눅스 TCP/IP 스택**으로 시험(네트워크 네임스페이스 + TUN, `tool/tests/tun_bridge.c`) | **검증됨**: 소량·1 MiB 에코, 8 MiB 다운로드(서버가 먼저 닫음), 4 MiB 업로드+반쯤 닫힘, 닫힌 포트 거절, 서버 RST 전달, 40개 동시 연결, **패킷 손실 4% 양방향 6가지 패턴**, 앱 수신 창이 닫힌 느린 다운로드, UDP 양방향, 평문 DNS·QUIC 거절 (`RelayKernelTest`; 로컬에선 root/sudo가 없으면 건너뛰고, **CI에서는 root로 실행하며 건너뛰면 실패**하도록 해서 CI 실행 50359268129에서 실제로 돌았다) |
 | 서버 이름이 **실제로 여러 TCP 세그먼트로 갈라져** 나가는지 | **검증됨**: 루프백에서 패킷을 직접 관찰해 세그먼트 크기(2바이트·이름 중간·나머지)와 "어느 세그먼트에도 이름 전체가 없음"을 확인, 분할을 끈 대조 시험은 한 세그먼트 (`RelayKernelTest`, AF_PACKET이라 root 필요) |
 | 엔진을 Kotlin 언어 1.8 / 1.9 로 컴파일 | **검증됨** (Flutter 템플릿의 Kotlin 버전 차이 대비) |
 | 엔진의 JDK 9+ 전용 API 사용(안드로이드에 없음) | **검증됨**: grep 결과 없음 |
 | 로컬 TLS 서버 대상 DoH/DoT 통합(정상·호스트명 불일치·타임아웃·변조 응답) | **검증됨** (테스트 내 가짜 서버, 임시 인증서) |
 | 가짜 TUN 왕복(UDP/TCP·IPv4/IPv6·TC 재시도) | **검증됨** (`TunnelE2ETest`) |
-| Android 계층(`platform/`) 컴파일 | **검증됨**: 실제 Android SDK(compileSdk 36)로 CI에서 디버그 APK·릴리스 AAB가 빌드됨. 로컬 `tool/check_android_layer.sh`는 스텁 기준이라 참고용 |
+| Android 계층(`platform/`) 컴파일 | **검증됨**: 실제 Android SDK(compileSdk 36)로 CI에서 디버그 APK·릴리스 AAB가 빌드됨(접속 우회 코드 포함, 실행 50359268129). 로컬 `tool/check_android_layer.sh`는 스텁 기준이라 참고용 |
 | 빌드 스크립트의 파일 복사·`minSdk` 패치·서명 블록·재실행·실패 경로 | **검증됨**: 가짜 `flutter`로 시험했고, CI 첫 실행에서 서명 블록(`java.util.Properties`)의 Gradle 컴파일 오류가 드러나 import 방식으로 고쳐 통과(로컬 Gradle 8.14.3으로 재현·수정 확인) |
-| Dart 코드 (`flutter analyze`, `flutter test`) | **검증됨**(CI, Flutter 3.50.3): 경고·오류 0개, 정보 21개(`package:flutter/material.dart` 폐기 안내), 테스트 95개 통과(접속 우회 화면 시험을 더하면 늘어남) |
-| 디버그 APK / 릴리스 AAB | **CI에서 빌드됨**(실행 50317899956). 매니페스트(`aapt2`): 패키지 `app.crocodile.crocodile_https`, `CrocodileVpnService` 선언 확인. debug 키 서명이라 Play 업로드 불가 |
+| Dart 코드 (`flutter analyze`, `flutter test`) | **검증됨**(CI, Flutter 3.50.3): 경고·오류 0개, 정보 21개(`package:flutter/material.dart` 폐기 안내), 테스트 100개 통과(실행 50359268129) |
+| 디버그 APK / 릴리스 AAB | **CI에서 빌드됨**(실행 50359268129). 매니페스트(`aapt2`): 패키지 `app.crocodile.crocodile_https`, `CrocodileVpnService` 선언 확인. debug 키 서명이라 Play 업로드 불가 |
 | 실기기: VPN DNS 적용, DNS·IPv6 누출, 전환, 비공개 DNS, 상시 VPN, FGS | **미검증** — 절차는 [DEVICE_TEST.md](DEVICE_TEST.md) |
 | 실서버(Cloudflare/Google/Quad9/AdGuard) 연결 | **미검증** |
 | 접속 우회가 **실제 통신사 필터를 통과하는지**, 실기기에서의 속도·배터리·`protect(SocketChannel.socket())` 동작 | **미검증** — 필터가 있는 망에서만 확인 가능. [DEVICE_TEST.md](DEVICE_TEST.md) 9단계 |
