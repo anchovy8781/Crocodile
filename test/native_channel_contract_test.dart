@@ -149,6 +149,43 @@ void main() {
       expect(calls[1].arguments, {'kind': 'trackers'});
     });
 
+    test('apps and log calls use the Kotlin method names', () async {
+      final gateway = MethodChannelSettingsGateway(channel: channel);
+
+      handler = (call) async => {
+            'apps': [
+              {'package': 'com.example.a', 'label': 'A', 'system': false},
+            ],
+          };
+      final apps = await gateway.listApps();
+      expect(apps.single.package, 'com.example.a');
+      expect(calls.last.method, 'listApps');
+
+      handler = (call) async => {
+            'enabled': true,
+            'sizeBytes': 10,
+            'entries': [
+              {'atMillis': 1, 'level': 'info', 'category': 'c', 'message': 'm'},
+            ],
+          };
+      final log = await gateway.loadLog();
+      expect(log.lines.single.message, 'm');
+      expect(calls.last.method, 'getLog');
+
+      handler = (call) async =>
+          {'enabled': true, 'sizeBytes': 0, 'entries': <Object?>[]};
+      final cleared = await gateway.clearLog();
+      expect(cleared.lines, isEmpty);
+      expect(calls.last.method, 'clearLog');
+
+      handler = (call) async => {'saved': true, 'bytes': 12};
+      expect(await gateway.exportLog(), isTrue);
+      expect(calls.last.method, 'exportLog');
+
+      handler = (call) async => {'saved': false, 'bytes': 0};
+      expect(await gateway.exportLog(), isFalse);
+    });
+
     test('a native error becomes a user-facing exception with its message',
         () async {
       handler = (call) async => throw PlatformException(

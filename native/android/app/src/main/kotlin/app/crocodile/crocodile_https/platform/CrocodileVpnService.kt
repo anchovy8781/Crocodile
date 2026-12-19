@@ -23,6 +23,8 @@ import app.crocodile.crocodile_https.engine.core.SelfCheck
 import app.crocodile.crocodile_https.engine.core.SelfCheckResult
 import app.crocodile.crocodile_https.engine.core.TunnelAddresses
 import app.crocodile.crocodile_https.engine.core.TunnelEngine
+import app.crocodile.crocodile_https.engine.core.LogLevel
+import app.crocodile.crocodile_https.engine.settings.AppFilterMode
 import app.crocodile.crocodile_https.engine.settings.AppSettings
 import java.io.IOException
 import java.util.concurrent.ExecutorService
@@ -51,15 +53,38 @@ class CrocodileVpnService : VpnService() {
     private val generation = AtomicInteger()
     private val sessionLock = Any()
 
+    @Volatile private var appFilterFailure: String? = null
     @Volatile private var lastStartId = 0
     @Volatile private var closing = false
 
     private val statusListener: (EngineStatus) -> Unit = { onStatus(it) }
     private val linkCheck = Runnable { post { recheckLink() } }
 
+    /** Every minute while protecting: one line of counters for the (opt-in) connection log. Contains no names. */
+    private val summaryLog = object : Runnable {
+        override fun run() {
+            if (machine.current().state != EngineState.ACTIVE) return
+            if (ConnectionLog.isEnabled()) {
+                ProtectionHub.session?.stats?.snapshot()?.let { s ->
+                    ConnectionLog.record(
+                        LogLevel.INFO, "요약",
+                        "DNS 질의 ${s.totalQueries} · 차단 ${s.blockedQueries} · 전달 ${s.forwardedQueries} · 실패 ${s.failedQueries}" +
+                            (if (s.relayConnections > 0 || s.relayFailures > 0) {
+                                " | 접속 중계 ${s.relayConnections} · 분할 ${s.relaySplits} · 연결 실패 ${s.relayFailures} · 열린 연결 ${s.relayActive}"
+                            } else {
+                                ""
+                            }),
+                    )
+                }
+            }
+            main.postDelayed(this, SUMMARY_MS)
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
         LogcatSink.install()
+        ConnectionLog.attach(this)
         Notifications.ensureChannels(this)
         ProtectionHub.attach(this)
         machine.addListener(statusListener)
@@ -86,6 +111,8 @@ class CrocodileVpnService : VpnService() {
         generation.incrementAndGet()
         closing = true
         main.removeCallbacks(linkCheck)
+        main.removeCallbacks(summaryLog)
+        ListAutoUpdater.stop()
         teardownSession()
         val state = machine.current().state
         if (state == EngineState.PREPARING || state == EngineState.CONNECTING || state == EngineState.ACTIVE) {
@@ -134,6 +161,10 @@ class CrocodileVpnService : VpnService() {
         try {
             val store = SettingsStore(this)
             val settings = store.load()
+            settings.appFilterProblem()?.let {
+                failAndTeardown(it)
+                return
+            }
             val rules = RulesBuilder.build(settings, store.readList(ListKind.ADS), store.readList(ListKind.TRACKERS))
             val session = ProtectionSession.create(settings, rules)
             synchronized(sessionLock) { ProtectionHub.session = session }
@@ -142,7 +173,7 @@ class CrocodileVpnService : VpnService() {
 
             val pfd = establishTunnel(settings)
             if (pfd == null) {
-                failAndTeardown("VPN 권한이 없거나 취소되었습니다. 앱에서 다시 연결해 주세요.")
+                failAndTeardown(appFilterFailure.also { appFilterFailure = null } ?: "VPN 권한이 없거나 취소되었습니다. 앱에서 다시 연결해 주세요.")
                 return
             }
             val device = AndroidTunDevice(pfd)
@@ -180,7 +211,13 @@ class CrocodileVpnService : VpnService() {
                     if (isCancelled()) return
                     // The self-check's own lookups are not user traffic; start the counters from zero.
                     session.stats.reset()
-                    if (!machine.activate(result.proof)) failAndTeardown("내부 상태 오류로 보호를 활성화하지 못했습니다.")
+                    if (!machine.activate(result.proof)) {
+                        failAndTeardown("내부 상태 오류로 보호를 활성화하지 못했습니다.")
+                    } else {
+                        main.removeCallbacks(summaryLog)
+                        main.postDelayed(summaryLog, SUMMARY_MS)
+                        ListAutoUpdater.start(this)
+                    }
                 }
             }
         } catch (e: IOException) {
@@ -217,6 +254,12 @@ class CrocodileVpnService : VpnService() {
         } else if (settings.blockIpv6) {
             // Every IPv6 packet goes into the tunnel, where it is dropped: apps fall back to IPv4 and cannot leak over IPv6.
             builder.addRoute("::", 0)
+        }
+        val covered = AppFilter.apply(builder, settings, packageName)
+        if (settings.appFilterMode == AppFilterMode.ONLY && covered == 0) {
+            // Establishing without any allowed app would send EVERY app into the tunnel, the opposite of what was chosen.
+            appFilterFailure = "선택한 앱이 설치되어 있지 않아 보호할 앱이 없습니다. 앱별 설정을 확인해 주세요."
+            return null
         }
         // Otherwise the VPN would be treated as a metered network by every app.
         if (Build.VERSION.SDK_INT >= 29) builder.setMetered(false)
@@ -269,6 +312,8 @@ class CrocodileVpnService : VpnService() {
     }
 
     private fun teardownSession() {
+        main.removeCallbacks(summaryLog)
+        ListAutoUpdater.stop()
         val session = synchronized(sessionLock) {
             ProtectionHub.session.also { ProtectionHub.session = null }
         }
@@ -321,5 +366,6 @@ class CrocodileVpnService : VpnService() {
     private companion object {
         const val MTU = 1500
         const val LINK_DEBOUNCE_MS = 2_000L
+        const val SUMMARY_MS = 60_000L
     }
 }

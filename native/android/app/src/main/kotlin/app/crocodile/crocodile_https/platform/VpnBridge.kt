@@ -4,14 +4,15 @@ import android.Manifest
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.net.VpnService
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
-import app.crocodile.crocodile_https.engine.block.ListDownloader
 import app.crocodile.crocodile_https.engine.block.RulesBuilder
 import app.crocodile.crocodile_https.engine.bridge.BridgeCodec
 import app.crocodile.crocodile_https.engine.core.EngineLog
+import app.crocodile.crocodile_https.engine.core.LogLevel
 import app.crocodile.crocodile_https.engine.core.EngineState
 import app.crocodile.crocodile_https.engine.core.EngineStatus
 import app.crocodile.crocodile_https.engine.core.ServerBenchmark
@@ -26,12 +27,12 @@ import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import java.io.IOException
-import java.net.SocketTimeoutException
-import java.net.UnknownHostException
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
-import javax.net.ssl.SSLException
 
 /**
  * The only door between the Flutter UI and the native engine.
@@ -52,6 +53,7 @@ internal class VpnBridge(private val activity: Activity, messenger: BinaryMessen
     private val eventChannel = EventChannel(messenger, EVENT_CHANNEL)
 
     private var pendingConnect: MethodChannel.Result? = null
+    private var pendingExport: Pair<MethodChannel.Result, String>? = null
     private var askedForNotifications = false
     private var sink: EventChannel.EventSink? = null
     private var lastPushed: Map<String, Any?>? = null
@@ -68,6 +70,7 @@ internal class VpnBridge(private val activity: Activity, messenger: BinaryMessen
 
     init {
         LogcatSink.install()
+        ConnectionLog.attach(activity)
         methodChannel.setMethodCallHandler(this)
         eventChannel.setStreamHandler(this)
     }
@@ -78,6 +81,8 @@ internal class VpnBridge(private val activity: Activity, messenger: BinaryMessen
         detachListener()
         pendingConnect?.error("cancelled", "화면이 닫혀 요청이 취소되었습니다.", null)
         pendingConnect = null
+        pendingExport?.first?.error("cancelled", "화면이 닫혀 요청이 취소되었습니다.", null)
+        pendingExport = null
     }
 
     // ------------------------------------------------------------------ events
@@ -131,6 +136,10 @@ internal class VpnBridge(private val activity: Activity, messenger: BinaryMessen
             "benchmark" -> async(result, slow) { benchmark(call.argument<String>("serverId")) }
             "importList" -> async(result, slow) { importList(call.argument<String>("kind"), call.argument<String>("url")) }
             "clearList" -> async(result, work) { clearList(call.argument<String>("kind")) }
+            "listApps" -> async(result, slow) { mapOf("apps" to InstalledApps.list(activity)) }
+            "getLog" -> async(result, work) { logPayload() }
+            "clearLog" -> async(result, work) { clearLog() }
+            "exportLog" -> exportLog(result)
             else -> result.notImplemented()
         }
     }
@@ -165,7 +174,11 @@ internal class VpnBridge(private val activity: Activity, messenger: BinaryMessen
     }
 
     /** Returns true if the result belonged to this bridge. */
-    fun onActivityResult(requestCode: Int, resultCode: Int): Boolean {
+    fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent? = null): Boolean {
+        if (requestCode == REQUEST_EXPORT) {
+            finishExport(resultCode, data?.data)
+            return true
+        }
         if (requestCode != REQUEST_VPN) return false
         val result = pendingConnect ?: return true
         pendingConnect = null
@@ -228,6 +241,7 @@ internal class VpnBridge(private val activity: Activity, messenger: BinaryMessen
         val store = SettingsStore(activity)
         val next = BridgeCodec.applyPatch(store.load(), patch)
         store.save(next)
+        ConnectionLog.setEnabled(next.connectionLogEnabled)
         val restart = applyLive(store, next)
         return mapOf("settings" to BridgeCodec.settingsMap(next), "restartRequired" to restart)
     }
@@ -299,23 +313,10 @@ internal class VpnBridge(private val activity: Activity, messenger: BinaryMessen
         require(ProtectionHub.machine.current().state == EngineState.ACTIVE) {
             "목록 서버의 주소 조회도 암호화 DNS로 처리되도록, 보호가 켜진 상태에서만 목록을 가져올 수 있습니다."
         }
-        val text = try {
-            ListDownloader().download(url)
-        } catch (e: UnknownHostException) {
-            throw IOException("목록 서버의 주소를 찾을 수 없습니다.")
-        } catch (e: SocketTimeoutException) {
-            throw IOException("목록 서버가 응답하지 않습니다.")
-        } catch (e: SSLException) {
-            throw IOException("목록 서버의 보안 연결을 확인하지 못했습니다.")
-        } catch (e: IOException) {
-            EngineLog.warn("list download failed", e)
-            throw IOException(koreanOr(e, "목록을 내려받지 못했습니다."))
-        }
         val store = SettingsStore(activity)
-        val (entries, truncated) = store.parseForImport(text)
-        store.writeList(kind, text, entries)
-        applyLive(store, store.load())
-        return mapOf("entries" to entries, "truncated" to truncated, "lists" to listsPayload(store))
+        val imported = ListImport.run(store, kind, url)
+        ConnectionLog.record(LogLevel.INFO, "목록", (if (kind == ListKind.ADS) "광고 목록" else "추적 목록") + " 가져옴: 도메인 ${imported.entries}개")
+        return mapOf("entries" to imported.entries, "truncated" to imported.truncated, "lists" to listsPayload(store))
     }
 
     private fun clearList(kindName: String?): Map<String, Any?> {
@@ -324,6 +325,80 @@ internal class VpnBridge(private val activity: Activity, messenger: BinaryMessen
         store.deleteList(kind)
         applyLive(store, store.load())
         return mapOf("lists" to listsPayload(store))
+    }
+
+    // ------------------------------------------------------------------ connection log
+
+    private fun logPayload(): Map<String, Any?> = mapOf(
+        "enabled" to ConnectionLog.isEnabled(),
+        "sizeBytes" to ConnectionLog.sizeBytes(),
+        "entries" to ConnectionLog.entries(LOG_VIEW_LIMIT).map { e ->
+            mapOf("atMillis" to e.atMillis, "level" to e.level.name.lowercase(), "category" to e.category, "message" to e.message)
+        },
+    )
+
+    private fun clearLog(): Map<String, Any?> {
+        ConnectionLog.clear()
+        return logPayload()
+    }
+
+    /** Builds the text and lets the user choose where to save it (the system file picker; no storage permission needed). */
+    private fun exportLog(result: MethodChannel.Result) {
+        if (pendingExport != null) {
+            result.error("busy", "이미 저장 화면이 열려 있습니다.", null)
+            return
+        }
+        work.execute {
+            val settings = SettingsStore(activity).load()
+            val header = listOf(
+                "Crocodile HTTPS 네트워크 로그",
+                "내보낸 시각: " + SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date()),
+                "접속 우회: " + (if (settings.connectionBypass) "켜짐" else "꺼짐") +
+                    " · DNS 제공자: ${settings.providerId} · 앱 선택: ${settings.appFilterMode.wire}(${settings.effectiveApps.size}개)",
+                "방문한 사이트 주소와 DNS 질의 내용은 기록하지 않습니다.",
+            )
+            val text = ConnectionLog.exportText(header)
+            main.post {
+                val name = "crocodile-network-log-" + SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date()) + ".txt"
+                val intent = Intent(Intent.ACTION_CREATE_DOCUMENT)
+                    .addCategory(Intent.CATEGORY_OPENABLE)
+                    .setType("text/plain")
+                    .putExtra(Intent.EXTRA_TITLE, name)
+                pendingExport = Pair(result, text)
+                try {
+                    @Suppress("DEPRECATION")
+                    activity.startActivityForResult(intent, REQUEST_EXPORT)
+                } catch (e: RuntimeException) {
+                    EngineLog.error("file picker failed", e)
+                    pendingExport = null
+                    result.error("failed", "파일 저장 화면을 열지 못했습니다.", null)
+                }
+            }
+        }
+    }
+
+    private fun finishExport(resultCode: Int, uri: Uri?) {
+        val (result, text) = pendingExport ?: return
+        pendingExport = null
+        if (resultCode != Activity.RESULT_OK || uri == null) {
+            result.success(mapOf("saved" to false)) // the user closed the picker: not an error
+            return
+        }
+        work.execute {
+            try {
+                val bytes = text.toByteArray(Charsets.UTF_8)
+                val out = activity.contentResolver.openOutputStream(uri, "wt") ?: throw IOException("파일을 열지 못했습니다.")
+                out.use { it.write(bytes) }
+                ConnectionLog.record(LogLevel.INFO, "로그", "파일로 저장했습니다")
+                main.post { result.success(mapOf("saved" to true, "bytes" to bytes.size)) }
+            } catch (e: IOException) {
+                EngineLog.warn("saving the log file failed")
+                main.post { result.error("failed", "파일에 저장하지 못했습니다.", null) }
+            } catch (e: RuntimeException) {
+                EngineLog.error("saving the log file crashed", e)
+                main.post { result.error("failed", "파일에 저장하지 못했습니다.", null) }
+            }
+        }
     }
 
     // ------------------------------------------------------------------ helpers
@@ -358,6 +433,8 @@ internal class VpnBridge(private val activity: Activity, messenger: BinaryMessen
         const val EVENT_CHANNEL = "app.crocodile.crocodile_https/vpn/events"
         const val REQUEST_VPN = 7001
         const val REQUEST_NOTIFICATIONS = 7002
+        const val REQUEST_EXPORT = 7003
+        private const val LOG_VIEW_LIMIT = 300
         private const val TICK_MS = 1_000L
     }
 }

@@ -99,6 +99,46 @@ def upload(ip, port, n):
     print("OK upload", n, flush=True)
 
 
+def bench_down(ip, port, n):
+    """Timed download (content is not compared, only its size): prints the rate the relay sustains."""
+    s = connect(ip, port)
+    s.settimeout(120)
+    got = 0
+    start = time.monotonic()
+    while True:
+        chunk = s.recv(1 << 20)
+        if not chunk:
+            break
+        got += len(chunk)
+    took = time.monotonic() - start
+    s.close()
+    if got != n:
+        fail("bench_down: expected %d bytes, got %d" % (n, got))
+    print("RATE down %.1f MB/s" % (n / took / 1e6), flush=True)
+
+
+def bench_up(ip, port, n):
+    """Timed upload with a digest check: prints the rate the relay sustains toward the server."""
+    s = connect(ip, port)
+    s.settimeout(120)
+    block = pattern(1 << 20, 7)
+    digest = hashlib.sha256()
+    sent = 0
+    start = time.monotonic()
+    while sent < n:
+        part = block[: min(len(block), n - sent)]
+        s.sendall(part)
+        digest.update(part)
+        sent += len(part)
+    s.shutdown(socket.SHUT_WR)
+    answer = recv_all(s)
+    took = time.monotonic() - start
+    s.close()
+    if answer.decode("ascii") != digest.hexdigest():
+        fail("bench_up digest mismatch: %r" % answer[:80])
+    print("RATE up %.1f MB/s" % (n / took / 1e6), flush=True)
+
+
 def refused(ip, port):
     try:
         s = connect(ip, port)
@@ -210,6 +250,10 @@ def main():
         download(ip, port, int(args[0]), slow=len(args) > 1 and args[1] == "slow")
     elif scenario == "upload":
         upload(ip, port, int(args[0]))
+    elif scenario == "bench_down":
+        bench_down(ip, port, int(args[0]))
+    elif scenario == "bench_up":
+        bench_up(ip, port, int(args[0]))
     elif scenario == "refused":
         refused(ip, port)
     elif scenario == "reset":

@@ -29,8 +29,37 @@ const List<ListPreset> adListPresets = [
     url: 'https://adguardteam.github.io/AdGuardSDNSFilter/Filters/filter.txt',
   ),
   ListPreset(
+    name: 'HaGeZi Pro',
+    description: '광고·추적·악성 도메인을 폭넓게 막는 목록 (HaGeZi 관리)',
+    url: 'https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/domains/pro.txt',
+  ),
+  ListPreset(
+    name: 'HaGeZi Light',
+    description: '오작동 위험을 줄인 가벼운 광고·추적 목록 (HaGeZi 관리)',
+    url: 'https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/domains/light.txt',
+  ),
+  ListPreset(
     name: 'StevenBlack 통합 hosts',
     description: '광고·악성 도메인 hosts 목록 (StevenBlack 관리)',
     url: 'https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts',
+  ),
+  ListPreset(
+    name: 'Peter Lowe 광고 서버 목록',
+    description: '약 3,500개의 광고·추적 서버 hosts 목록',
+    url: 'https://pgl.yoyo.org/adservers/serverlist.php?hostformat=hosts&showintro=0&mimetype=plaintext',
+  ),
+];
+
+/// Suggestions for the tracker block list.
+const List<ListPreset> trackerListPresets = [
+  ListPreset(
+    name: 'EasyPrivacy (Firebog)',
+    description: '추적·분석 도메인 hosts 목록',
+    url: 'https://v.firebog.net/hosts/Easyprivacy.txt',
+  ),
+  ListPreset(
+    name: 'HaGeZi 삼성 기기 추적',
+    description: '삼성 기기·앱의 텔레메트리 도메인 (HaGeZi 관리)',
+    url: 'https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/domains/native.samsung.txt',
   ),
 ];

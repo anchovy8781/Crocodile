@@ -1,6 +1,7 @@
 import 'package:flutter/services.dart';
 
 import '../vpn/native_channels.dart';
+import 'map_reader.dart';
 import 'settings_gateway.dart';
 import 'settings_models.dart';
 
@@ -62,4 +63,24 @@ final class MethodChannelSettingsGateway implements SettingsGateway {
       ListImportResult.fromMap(
         await invokeNative(_channel, 'clearList', {'kind': kind.wire}),
       );
+
+  @override
+  Future<List<InstalledApp>> listApps() async {
+    final m = asMap(await invokeNative(_channel, 'listApps'), 'apps result');
+    return [for (final a in asList(m['apps'], 'apps')) InstalledApp.fromMap(a)];
+  }
+
+  @override
+  Future<LogBundle> loadLog() async =>
+      LogBundle.fromMap(await invokeNative(_channel, 'getLog'));
+
+  @override
+  Future<LogBundle> clearLog() async =>
+      LogBundle.fromMap(await invokeNative(_channel, 'clearLog'));
+
+  @override
+  Future<bool> exportLog() async {
+    final m = asMap(await invokeNative(_channel, 'exportLog'), 'export result');
+    return m['saved'] == true;
+  }
 }

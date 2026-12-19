@@ -2,6 +2,7 @@ package android.content;
 import java.util.Map;
 public interface SharedPreferences {
     Map<String, ?> getAll();
+    String getString(String k, String d);
     int getInt(String k, int d);
     long getLong(String k, long d);
     Editor edit();

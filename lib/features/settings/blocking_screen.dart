@@ -28,7 +28,7 @@ class BlockingScreen extends StatelessWidget {
       context: context,
       builder: (_) => _ImportDialog(
         kind: kind,
-        presets: kind == ListKind.ads ? adListPresets : const [],
+        presets: kind == ListKind.ads ? adListPresets : trackerListPresets,
         submit: (url) => controller.importList(kind, url),
       ),
     );
@@ -128,6 +128,17 @@ class BlockingScreen extends StatelessWidget {
                     ],
                   ),
                 ),
+              SwitchListTile(
+                title: const Text('목록 자동 갱신'),
+                subtitle: const Text(
+                  '켜면 보호가 켜져 있는 동안 가져온 목록을 하루에 한 번 같은 주소에서 다시 내려받습니다. '
+                  '가져올 때 입력한 주소가 이 기기에 저장됩니다. 끄면 직접 가져올 때만 내려받습니다.',
+                ),
+                value: settings.listAutoUpdate,
+                onChanged: canEdit
+                    ? (v) => unawaited(_patch(context, {'listAutoUpdate': v}))
+                    : null,
+              ),
               Padding(
                 padding: const EdgeInsets.fromLTRB(20, 4, 20, 0),
                 child: Text(

@@ -94,6 +94,30 @@ class RelayKernelTest {
         }
     }
 
+    /** Prints what the relay sustains on this machine (loopback + TUN bridge, not a phone) and guards against a collapse. */
+    @Test
+    fun throughputIsMeasuredAndStaysAboveAFloor() {
+        val n = 64 * 1024 * 1024
+        TestServer.download(n).use { server ->
+            val o = run("bench_down", "198.51.100.10", "7020", "$n", seconds = 120) { it.tcpRoutes[addr(7020)] = server.port }
+            assertEquals("client output:\n${o.output}", 0, o.exit)
+            val rate = rateOf(o.output, "down")
+            println("MEASURED relay download: $rate MB/s")
+            assertTrue("download rate collapsed: $rate MB/s", rate > 5.0)
+        }
+        TestServer.uploadDigest().use { server ->
+            val o = run("bench_up", "198.51.100.10", "7021", "$n", seconds = 120) { it.tcpRoutes[addr(7021)] = server.port }
+            assertEquals("client output:\n${o.output}", 0, o.exit)
+            val rate = rateOf(o.output, "up")
+            println("MEASURED relay upload: $rate MB/s")
+            assertTrue("upload rate collapsed: $rate MB/s", rate > 5.0)
+        }
+    }
+
+    private fun rateOf(output: String, direction: String): Double =
+        Regex("RATE $direction ([0-9.]+) MB/s").find(output)?.groupValues?.get(1)?.toDouble()
+            ?: throw AssertionError("no rate line in:\n$output")
+
     @Test
     fun clientHalfClosesAfterUploadAndStillReceivesTheAnswer() {
         val n = 4 * 1024 * 1024

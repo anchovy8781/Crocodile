@@ -28,6 +28,11 @@ Map<String, Object?> sampleBundleMap({
   bool blockAds = true,
   bool blockIpv6 = false,
   bool connectionBypass = false,
+  bool autoConnect = false,
+  bool listAutoUpdate = false,
+  bool connectionLogEnabled = false,
+  String appFilterMode = 'all',
+  List<String> appFilterPackages = const [],
   bool protectionActive = false,
   String providerId = 'cloudflare',
   List<Map<String, Object?>> customServers = const [],
@@ -45,6 +50,11 @@ Map<String, Object?> sampleBundleMap({
       'blockMode': 'nullIp',
       'blockIpv6': blockIpv6,
       'connectionBypass': connectionBypass,
+      'autoConnect': autoConnect,
+      'listAutoUpdate': listAutoUpdate,
+      'connectionLogEnabled': connectionLogEnabled,
+      'appFilterMode': appFilterMode,
+      'appFilterPackages': appFilterPackages,
       'recentBlockedEnabled': false,
       'userBlock': ['ads.example.com'],
       'userAllow': <String>[],
@@ -140,10 +150,37 @@ class FakeSettingsGateway implements SettingsGateway {
   final List<ListKind> cleared = [];
   final List<String> benchmarked = [];
 
+  /// What [listApps] answers.
+  List<InstalledApp> apps = const [
+    InstalledApp(package: 'com.example.browser', label: '브라우저', system: false),
+    InstalledApp(package: 'com.example.chat', label: '메신저', system: false),
+    InstalledApp(package: 'com.android.settings', label: '설정', system: true),
+  ];
+
+  /// What [loadLog] answers; [clearLog] empties it.
+  List<LogLine> logLines = [
+    LogLine(
+      at: DateTime(2026, 12, 18, 22, 7),
+      level: LogLevelView.info,
+      category: '상태',
+      message: '보호가 시작되었습니다',
+    ),
+    LogLine(
+      at: DateTime(2026, 12, 18, 22, 9),
+      level: LogLevelView.error,
+      category: '엔진',
+      message: '서버 응답 시간 초과',
+    ),
+  ];
+  bool exportSaved = true;
+  int exportCalls = 0;
+  int clearLogCalls = 0;
+
   /// Thrown by the matching call when set.
   Object? saveError;
   Object? addError;
   Object? importError;
+  Object? appsError;
 
   bool restartRequired = false;
   int loadCalls = 0;
@@ -228,6 +265,38 @@ class FakeSettingsGateway implements SettingsGateway {
           : null,
       trackersList: null,
     );
+  }
+
+  @override
+  Future<List<InstalledApp>> listApps() async {
+    final error = appsError;
+    if (error != null) throw error;
+    return apps;
+  }
+
+  LogBundle _log() {
+    final settings = bundleMap['settings']! as Map;
+    return LogBundle(
+      enabled: settings['connectionLogEnabled'] == true,
+      sizeBytes: logLines.length * 64,
+      lines: List.of(logLines),
+    );
+  }
+
+  @override
+  Future<LogBundle> loadLog() async => _log();
+
+  @override
+  Future<LogBundle> clearLog() async {
+    clearLogCalls++;
+    logLines = [];
+    return _log();
+  }
+
+  @override
+  Future<bool> exportLog() async {
+    exportCalls++;
+    return exportSaved;
   }
 
   @override

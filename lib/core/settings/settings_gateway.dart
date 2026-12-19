@@ -27,6 +27,18 @@ abstract interface class SettingsGateway {
   Future<ListImportResult> importList(ListKind kind, String url);
 
   Future<ListImportResult> clearList(ListKind kind);
+
+  /// Apps with a launcher icon, sorted by name (for the per-app setting).
+  Future<List<InstalledApp>> listApps();
+
+  /// The newest lines of the connection log.
+  Future<LogBundle> loadLog();
+
+  /// Deletes the log file. Returns the (now empty) log.
+  Future<LogBundle> clearLog();
+
+  /// Opens the system "save as" screen. True when a file was written, false when the user closed it.
+  Future<bool> exportLog();
 }
 
 /// Used when there is no native engine: every call fails honestly.
@@ -63,4 +75,16 @@ final class UnavailableSettingsGateway implements SettingsGateway {
 
   @override
   Future<ListImportResult> clearList(ListKind kind) => _fail();
+
+  @override
+  Future<List<InstalledApp>> listApps() => _fail();
+
+  @override
+  Future<LogBundle> loadLog() => _fail();
+
+  @override
+  Future<LogBundle> clearLog() => _fail();
+
+  @override
+  Future<bool> exportLog() => _fail();
 }

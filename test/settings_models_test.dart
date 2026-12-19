@@ -179,6 +179,67 @@ void main() {
       );
     });
 
+    test('the per-app, auto-connect, auto-update and log settings are parsed', () {
+      final defaults = SettingsBundle.fromMap(sampleBundleMap()).settings;
+      expect(defaults.appFilterMode, AppFilterMode.all);
+      expect(defaults.appFilterPackages, isEmpty);
+      expect(defaults.autoConnect, isFalse);
+      expect(defaults.listAutoUpdate, isFalse);
+      expect(defaults.connectionLogEnabled, isFalse);
+
+      final on = SettingsBundle.fromMap(sampleBundleMap(
+        autoConnect: true,
+        listAutoUpdate: true,
+        connectionLogEnabled: true,
+        appFilterMode: 'only',
+        appFilterPackages: ['com.example.a'],
+      )).settings;
+      expect(on.appFilterMode, AppFilterMode.only);
+      expect(on.appFilterPackages, ['com.example.a']);
+      expect(on.autoConnect, isTrue);
+      expect(on.listAutoUpdate, isTrue);
+      expect(on.connectionLogEnabled, isTrue);
+    });
+
+    test('an unknown app filter mode falls back to every app', () {
+      expect(AppFilterMode.fromWire('nonsense'), AppFilterMode.all);
+      expect(AppFilterMode.fromWire(null), AppFilterMode.all);
+    });
+
+    test('list info says whether its address is known', () {
+      expect(
+        ListInfo.fromMapOrNull({'entries': 5, 'importedAtMillis': 1})!.hasSource,
+        isFalse,
+      );
+      expect(
+        ListInfo.fromMapOrNull(
+          {'entries': 5, 'importedAtMillis': 1, 'hasSource': true},
+        )!
+            .hasSource,
+        isTrue,
+      );
+    });
+
+    test('log lines and apps are parsed in the shape the engine sends', () {
+      final log = LogBundle.fromMap({
+        'enabled': true,
+        'sizeBytes': 128,
+        'entries': [
+          {'atMillis': 1000, 'level': 'warn', 'category': '엔진', 'message': 'm'},
+          {'atMillis': 2000, 'level': 'strange', 'category': 'c', 'message': 'n'},
+        ],
+      });
+      expect(log.enabled, isTrue);
+      expect(log.sizeBytes, 128);
+      expect(log.lines[0].level, LogLevelView.warn);
+      expect(log.lines[1].level, LogLevelView.info);
+
+      final app = InstalledApp.fromMap(
+        {'package': 'com.example.a', 'label': 'A', 'system': true},
+      );
+      expect(app.system, isTrue);
+    });
+
     test('no measurement stays null instead of becoming zero', () {
       final stats = StatsBundle.fromMap(
         sampleStatsMap(running: false, measured: false),

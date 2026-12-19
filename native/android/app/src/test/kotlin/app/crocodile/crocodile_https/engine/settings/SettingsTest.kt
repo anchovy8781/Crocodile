@@ -133,3 +133,85 @@ class SettingsTest {
         assertEquals(SettingsLimits.MAX_USER_DOMAINS, SettingsCodec.domains(big).size)
     }
 }
+
+class SettingsExtrasTest {
+    @Test
+    fun appFilterRoundTripAndValidation() {
+        val s = AppSettings(
+            appFilterMode = AppFilterMode.EXCLUDE,
+            appFilterPackages = listOf("com.kakao.talk", "org.example.app_2"),
+            autoConnect = true, listAutoUpdate = true, connectionLogEnabled = true,
+        )
+        val back = SettingsCodec.decode(SettingsCodec.encode(s))
+        assertEquals(s, back)
+        val dirty = SettingsCodec.decode(
+            mapOf("appFilterMode" to "weird", "appFilterPackages" to "com.ok.app\nnot a package\n../etc\ncom.ok.app\n1bad.start\nsingle"),
+        )
+        assertEquals(AppFilterMode.ALL, dirty.appFilterMode)
+        assertEquals(listOf("com.ok.app"), dirty.appFilterPackages)
+    }
+
+    @Test
+    fun theDefaultsAreAllAppsAndEverythingOptInIsOff() {
+        val d = AppSettings()
+        assertEquals(AppFilterMode.ALL, d.appFilterMode)
+        assertFalse(d.autoConnect)
+        assertFalse(d.listAutoUpdate)
+        assertFalse(d.connectionLogEnabled)
+    }
+
+    @Test
+    fun changingTheAppFilterNeedsARebuildButAnUnusedListDoesNot() {
+        val base = AppSettings()
+        assertTrue(base.needsTunnelRebuild(base.copy(appFilterMode = AppFilterMode.ONLY)))
+        val excl = base.copy(appFilterMode = AppFilterMode.EXCLUDE, appFilterPackages = listOf("com.a.b"))
+        assertTrue(excl.needsTunnelRebuild(excl.copy(appFilterPackages = listOf("com.a.b", "com.c.d"))))
+        // Edits to the list while every app is covered change nothing about the tunnel.
+        assertFalse(base.needsTunnelRebuild(base.copy(appFilterPackages = listOf("com.a.b"))))
+        assertFalse(base.needsTunnelRebuild(base.copy(autoConnect = true, listAutoUpdate = true, connectionLogEnabled = true)))
+    }
+
+    @Test
+    fun onlyModeNeedsAtLeastOneApp() {
+        assertEquals(null, AppSettings().appFilterProblem())
+        assertEquals(null, AppSettings(appFilterMode = AppFilterMode.EXCLUDE).appFilterProblem())
+        assertTrue(AppSettings(appFilterMode = AppFilterMode.ONLY).appFilterProblem() != null)
+        assertEquals(null, AppSettings(appFilterMode = AppFilterMode.ONLY, appFilterPackages = listOf("com.a.b")).appFilterProblem())
+    }
+
+    @Test
+    fun packageNameRules() {
+        assertTrue(PackageNames.isValid("com.google.android.youtube"))
+        assertTrue(PackageNames.isValid("app.crocodile.crocodile_https"))
+        assertFalse(PackageNames.isValid("nodots"))
+        assertFalse(PackageNames.isValid("com..double"))
+        assertFalse(PackageNames.isValid("com.has space"))
+        assertFalse(PackageNames.isValid("com.a-b.c"))
+        assertFalse(PackageNames.isValid("a.".repeat(200) + "b"))
+    }
+
+    @Test
+    fun autoConnectDecisions() {
+        assertEquals(AutoConnectAction.NOTHING, AutoConnectPolicy.decide(false, false, true))
+        assertEquals(AutoConnectAction.NOTHING, AutoConnectPolicy.decide(true, true, true))
+        assertEquals(AutoConnectAction.START, AutoConnectPolicy.decide(true, false, true))
+        assertEquals(AutoConnectAction.NEED_PERMISSION, AutoConnectPolicy.decide(true, false, false))
+    }
+
+    @Test
+    fun listUpdateTiming() {
+        val day = ListUpdatePolicy.INTERVAL_MS
+        fun due(auto: Boolean = true, src: Boolean = true, active: Boolean = true, imported: Long, last: Long = 0, now: Long) =
+            ListUpdatePolicy.due(auto, src, active, imported, last, now)
+        assertFalse(due(auto = false, imported = 0, now = 2 * day))
+        assertFalse(due(src = false, imported = 0, now = 2 * day))
+        assertFalse(due(active = false, imported = 0, now = 2 * day))
+        assertFalse(due(imported = 1000, now = 1000 + day - 1))
+        assertTrue(due(imported = 1000, now = 1000 + day))
+        // after a failed attempt: wait an hour
+        assertFalse(due(imported = 1000, last = 1000 + day, now = 1000 + day + 1000))
+        assertTrue(due(imported = 1000, last = 1000 + day, now = 1000 + day + ListUpdatePolicy.RETRY_MS))
+        // the clock went backwards since the last attempt: do not hammer
+        assertFalse(due(imported = 1000, last = 5 * day, now = 2 * day))
+    }
+}

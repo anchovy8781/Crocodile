@@ -23,5 +23,5 @@ internal object Snapshots {
     }
 
     fun listInfo(info: ListInfo?): Map<String, Any?>? =
-        info?.let { mapOf("entries" to it.entries, "importedAtMillis" to it.importedAtMillis) }
+        info?.let { mapOf("entries" to it.entries, "importedAtMillis" to it.importedAtMillis, "hasSource" to it.hasSource) }
 }

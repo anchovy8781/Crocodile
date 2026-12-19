@@ -31,6 +31,16 @@ data class AppSettings(
      * Off by default because every byte then travels through the relay.
      */
     val connectionBypass: Boolean = false,
+    /** Which apps the tunnel applies to. [AppFilterMode.ALL] ignores [appFilterPackages]. */
+    val appFilterMode: AppFilterMode = AppFilterMode.ALL,
+    /** Package names for [AppFilterMode.EXCLUDE] / [AppFilterMode.ONLY]. Validated, bounded, no duplicates. */
+    val appFilterPackages: List<String> = emptyList(),
+    /** Start the protection by itself after a reboot or an app update (only possible once the VPN permission was granted). */
+    val autoConnect: Boolean = false,
+    /** Re-download the imported block lists about once a day while the protection is on. Off until the user agrees. */
+    val listAutoUpdate: Boolean = false,
+    /** Keep a local, name-free log of connection events that the user can read, export and delete. Off by default. */
+    val connectionLogEnabled: Boolean = false,
     /** Keep a memory-only list of recently blocked names for the UI. Off by default. */
     val recentBlockedEnabled: Boolean = false,
     val userBlock: List<String> = emptyList(),
@@ -41,12 +51,49 @@ data class AppSettings(
 
     /** Settings whose change needs the tunnel to be rebuilt (the others apply live). */
     fun needsTunnelRebuild(other: AppSettings): Boolean =
-        blockIpv6 != other.blockIpv6 || connectionBypass != other.connectionBypass
+        blockIpv6 != other.blockIpv6 || connectionBypass != other.connectionBypass ||
+            appFilterMode != other.appFilterMode || effectiveApps != other.effectiveApps
+
+    /** The packages that matter for the tunnel (none while every app is covered). */
+    val effectiveApps: List<String> get() = if (appFilterMode == AppFilterMode.ALL) emptyList() else appFilterPackages
+
+    /** Why the tunnel cannot be built with these settings, or null. */
+    fun appFilterProblem(): String? =
+        if (appFilterMode == AppFilterMode.ONLY && appFilterPackages.isEmpty()) {
+            "보호할 앱을 하나 이상 선택해 주세요. (설정 → 앱별 설정)"
+        } else {
+            null
+        }
+}
+
+/** Which apps use the tunnel. */
+enum class AppFilterMode(val wire: String) {
+    ALL("all"),
+    EXCLUDE("exclude"),
+    ONLY("only");
+
+    companion object {
+        fun parse(text: String?): AppFilterMode? = values().firstOrNull { it.wire == text }
+    }
+}
+
+object PackageNames {
+    private val PATTERN = Regex("^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z0-9_]+)+$")
+
+    fun isValid(name: String): Boolean = name.length <= 255 && PATTERN.matches(name)
+
+    /** Newline separated list -> valid, distinct, bounded package names. */
+    fun parseList(text: String?): List<String> =
+        (text ?: "").lineSequence().map { it.trim() }.filter { isValid(it) }.distinct()
+            .take(SettingsLimits.MAX_APP_PACKAGES).toList()
+
+    fun clean(items: List<String>): List<String> = parseList(items.joinToString("\n"))
 }
 
 object SettingsLimits {
     const val MAX_CUSTOM_SERVERS = 10
     const val MAX_USER_DOMAINS = 5000
+    const val MAX_APP_PACKAGES = 500
 }
 
 /** Builds the ordered, encrypted-only server list that the resolver tries. */
@@ -106,6 +153,11 @@ object SettingsCodec {
         "blockMode" to s.blockMode.name,
         "blockIpv6" to s.blockIpv6.toString(),
         "connectionBypass" to s.connectionBypass.toString(),
+        "appFilterMode" to s.appFilterMode.wire,
+        "appFilterPackages" to s.appFilterPackages.joinToString("\n"),
+        "autoConnect" to s.autoConnect.toString(),
+        "listAutoUpdate" to s.listAutoUpdate.toString(),
+        "connectionLogEnabled" to s.connectionLogEnabled.toString(),
         "recentBlockedEnabled" to s.recentBlockedEnabled.toString(),
         "userBlock" to s.userBlock.joinToString("\n"),
         "userAllow" to s.userAllow.joinToString("\n"),
@@ -132,6 +184,11 @@ object SettingsCodec {
             blockMode = runCatching { BlockMode.valueOf(m["blockMode"] ?: "") }.getOrDefault(d.blockMode),
             blockIpv6 = bool("blockIpv6", d.blockIpv6),
             connectionBypass = bool("connectionBypass", d.connectionBypass),
+            appFilterMode = AppFilterMode.parse(m["appFilterMode"]) ?: d.appFilterMode,
+            appFilterPackages = PackageNames.parseList(m["appFilterPackages"]),
+            autoConnect = bool("autoConnect", d.autoConnect),
+            listAutoUpdate = bool("listAutoUpdate", d.listAutoUpdate),
+            connectionLogEnabled = bool("connectionLogEnabled", d.connectionLogEnabled),
             recentBlockedEnabled = bool("recentBlockedEnabled", d.recentBlockedEnabled),
             userBlock = domains(m["userBlock"]),
             userAllow = domains(m["userAllow"]),

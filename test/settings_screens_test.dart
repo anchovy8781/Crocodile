@@ -41,9 +41,8 @@ void main() {
       expect(_switch(tester, '광고 차단').onChanged, isNull);
       expect(_switch(tester, '추적 도메인 차단').onChanged, isNull);
       expect(_switch(tester, 'IPv6 누출 방지').onChanged, isNull);
-      // The one feature that is not built yet is labelled, not faked.
-      expect(find.text('VPN 자동 연결'), findsOneWidget);
-      expect(find.text('준비 중'), findsOneWidget);
+      expect(_switch(tester, 'VPN 자동 연결').onChanged, isNull);
+      expect(find.text('준비 중'), findsNothing);
       // Information pages do not depend on the engine.
       expect(find.text('앱 정보'), findsOneWidget);
       expect(find.text('개인정보 처리방침'), findsOneWidget);
@@ -116,6 +115,22 @@ void main() {
       expect(find.text(SettingsController.restartNotice), findsOneWidget);
     });
 
+    testWidgets('auto-connect is a real setting and explains its limit',
+        (tester) async {
+      final fake = await _openSettingsWithFake(tester);
+
+      expect(_switch(tester, 'VPN 자동 연결').value, isFalse);
+      expect(find.textContaining('권한이 없으면 알림으로'), findsOneWidget);
+
+      await tester.tap(find.widgetWithText(SwitchListTile, 'VPN 자동 연결'));
+      await settle(tester);
+
+      expect(fake.saved, [
+        {'autoConnect': true},
+      ]);
+      expect(_switch(tester, 'VPN 자동 연결').value, isTrue);
+    });
+
     testWidgets('a rejected change shows the reason and keeps the old value',
         (tester) async {
       final fake = FakeSettingsGateway()
@@ -128,6 +143,193 @@ void main() {
       expect(find.text('설정 값이 올바르지 않습니다.'), findsOneWidget);
       expect(_switch(tester, '광고 차단').value, isTrue);
       expect(fake.saved, isEmpty);
+    });
+  });
+
+  group('per-app screen', () {
+    Future<FakeSettingsGateway> openApps(
+      WidgetTester tester, {
+      FakeSettingsGateway? fake,
+    }) async {
+      final gateway = await _openSettingsWithFake(tester, fake: fake);
+      await tapText(tester, '앱별 설정');
+      return gateway;
+    }
+
+    Finder saveButton() => find.widgetWithText(TextButton, '저장');
+
+    testWidgets('the default covers every app and lists none', (tester) async {
+      final fake = await openApps(tester);
+
+      expect(find.text('모든 앱 보호'), findsWidgets);
+      expect(find.text('브라우저'), findsNothing);
+      expect(tester.widget<TextButton>(saveButton()).onPressed, isNull);
+      expect(fake.saved, isEmpty);
+    });
+
+    testWidgets('choosing apps to protect saves mode and packages together',
+        (tester) async {
+      final fake = await openApps(tester);
+
+      await tapText(tester, '선택한 앱만 보호');
+      expect(find.text('브라우저'), findsOneWidget);
+      // Nothing is selected yet: saving would make the connection fail.
+      expect(find.textContaining('하나 이상 고르세요'), findsOneWidget);
+      expect(tester.widget<TextButton>(saveButton()).onPressed, isNull);
+
+      await tester.tap(find.text('브라우저'));
+      await tester.pump();
+      await tester.tap(find.text('메신저'));
+      await tester.pump();
+      expect(find.textContaining('하나 이상 고르세요'), findsNothing);
+
+      await tester.tap(saveButton());
+      await settle(tester);
+
+      expect(fake.saved, [
+        {
+          'appFilterMode': 'only',
+          'appFilterPackages': ['com.example.browser', 'com.example.chat'],
+        },
+      ]);
+      expect(find.textContaining('다시 켜면 적용됩니다'), findsWidgets);
+    });
+
+    testWidgets('search narrows the list and shows an empty state',
+        (tester) async {
+      await openApps(tester);
+      await tapText(tester, '선택한 앱만 제외');
+
+      await tester.enterText(find.byType(TextField), '메신');
+      await tester.pump();
+      expect(find.text('메신저'), findsOneWidget);
+      expect(find.text('브라우저'), findsNothing);
+
+      await tester.enterText(find.byType(TextField), '없는이름');
+      await tester.pump();
+      expect(find.text('검색 결과가 없습니다.'), findsOneWidget);
+    });
+
+    testWidgets('saved choices are shown again and the summary follows',
+        (tester) async {
+      final fake = FakeSettingsGateway(
+        bundle: sampleBundleMap(
+          appFilterMode: 'exclude',
+          appFilterPackages: ['com.example.chat'],
+        ),
+      );
+      await openApps(tester, fake: fake);
+
+      final chat = tester.widget<CheckboxListTile>(
+        find.widgetWithText(CheckboxListTile, '메신저'),
+      );
+      final browser = tester.widget<CheckboxListTile>(
+        find.widgetWithText(CheckboxListTile, '브라우저'),
+      );
+      expect(chat.value, isTrue);
+      expect(browser.value, isFalse);
+    });
+
+    testWidgets('a failure to read the apps is shown with a retry',
+        (tester) async {
+      final fake = FakeSettingsGateway()
+        ..appsError = const VpnGatewayException('앱 목록을 읽을 수 없습니다.');
+      await openApps(tester, fake: fake);
+      await tapText(tester, '선택한 앱만 제외');
+
+      expect(find.text('앱 목록을 읽을 수 없습니다.'), findsOneWidget);
+      expect(find.text('브라우저'), findsNothing);
+
+      fake.appsError = null;
+      await tapText(tester, '다시 시도');
+      expect(find.text('브라우저'), findsOneWidget);
+    });
+  });
+
+  group('network log screen', () {
+    Future<FakeSettingsGateway> openLog(
+      WidgetTester tester, {
+      FakeSettingsGateway? fake,
+    }) async {
+      final gateway = await _openSettingsWithFake(tester, fake: fake);
+      await tapText(tester, '네트워크 로그');
+      return gateway;
+    }
+
+    testWidgets('shows the stored lines and says what is never stored',
+        (tester) async {
+      await openLog(tester);
+
+      expect(find.text('보호가 시작되었습니다'), findsOneWidget);
+      expect(find.text('서버 응답 시간 초과'), findsOneWidget);
+      expect(find.textContaining('방문한 사이트 주소와 DNS 질의 내용은 기록하지 않으며'),
+          findsOneWidget);
+    });
+
+    testWidgets('the switch sends connectionLogEnabled', (tester) async {
+      final fake = await openLog(tester);
+
+      await tester.tap(find.widgetWithText(SwitchListTile, '로그 기록'));
+      await settle(tester);
+
+      expect(fake.saved, [
+        {'connectionLogEnabled': true},
+      ]);
+    });
+
+    testWidgets('saving to a file reports whether a file was written',
+        (tester) async {
+      final fake = await openLog(tester);
+
+      await tapText(tester, '파일로 저장');
+      expect(fake.exportCalls, 1);
+      expect(find.text('파일로 저장했습니다.'), findsOneWidget);
+
+      fake.exportSaved = false;
+      await tapText(tester, '파일로 저장');
+      expect(fake.exportCalls, 2);
+      expect(find.text('저장을 취소했습니다.'), findsOneWidget);
+    });
+
+    testWidgets('delete asks first and empties the log only after a yes',
+        (tester) async {
+      final fake = await openLog(tester);
+
+      await tapText(tester, '로그 삭제');
+      expect(find.text('로그를 삭제할까요?'), findsOneWidget);
+      await tapText(tester, '취소');
+      expect(fake.clearLogCalls, 0);
+      expect(find.text('보호가 시작되었습니다'), findsOneWidget);
+
+      await tapText(tester, '로그 삭제');
+      await tapText(tester, '삭제');
+      expect(fake.clearLogCalls, 1);
+      expect(find.text('보호가 시작되었습니다'), findsNothing);
+      expect(find.text('기록된 내용이 없습니다.'), findsOneWidget);
+    });
+  });
+
+  group('block list screen', () {
+    testWidgets('auto-update is opt-in and explains that the address is kept',
+        (tester) async {
+      final fake = await _openSettingsWithFake(tester);
+      await tapText(tester, '차단 목록·응답 방식');
+
+      expect(_switch(tester, '목록 자동 갱신').value, isFalse);
+      expect(find.textContaining('주소가 이 기기에 저장됩니다'), findsOneWidget);
+
+      await tester.tap(find.widgetWithText(SwitchListTile, '목록 자동 갱신'));
+      await settle(tester);
+      expect(fake.saved, [
+        {'listAutoUpdate': true},
+      ]);
+    });
+
+    test('every preset is an https address', () {
+      for (final p in [...adListPresets, ...trackerListPresets]) {
+        expect(Uri.parse(p.url).scheme, 'https', reason: p.name);
+        expect(p.name, isNotEmpty);
+      }
     });
   });
 

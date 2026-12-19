@@ -22,6 +22,8 @@ public class VpnService extends Service {
         public Builder addRoute(String a, int p) { return this; }
         public Builder setConfigureIntent(PendingIntent i) { return this; }
         public Builder setMetered(boolean m) { return this; }
+        public Builder addAllowedApplication(String p) throws android.content.pm.PackageManager.NameNotFoundException { return this; }
+        public Builder addDisallowedApplication(String p) throws android.content.pm.PackageManager.NameNotFoundException { return this; }
         public ParcelFileDescriptor establish() { return null; }
     }
 }

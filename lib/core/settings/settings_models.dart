@@ -24,6 +24,22 @@ enum BlockResponse {
       .firstWhere((e) => e.wire == value, orElse: () => BlockResponse.nullIp);
 }
 
+/// Which apps the VPN covers.
+enum AppFilterMode {
+  all('all', '모든 앱', '이 기기의 모든 앱을 보호합니다.'),
+  exclude('exclude', '선택한 앱만 제외', '고른 앱은 보호하지 않고 그대로 인터넷에 연결합니다.'),
+  only('only', '선택한 앱만 보호', '고른 앱만 보호합니다. 나머지 앱은 보호되지 않습니다.');
+
+  const AppFilterMode(this.wire, this.label, this.caption);
+
+  final String wire;
+  final String label;
+  final String caption;
+
+  static AppFilterMode fromWire(Object? value) => AppFilterMode.values
+      .firstWhere((e) => e.wire == value, orElse: () => AppFilterMode.all);
+}
+
 /// Which imported block list a request refers to.
 enum ListKind {
   ads('ads', '광고 차단 목록'),
@@ -114,7 +130,11 @@ class DnsProvider {
 
 @immutable
 class ListInfo {
-  const ListInfo({required this.entries, required this.importedAt});
+  const ListInfo({
+    required this.entries,
+    required this.importedAt,
+    this.hasSource = false,
+  });
 
   static ListInfo? fromMapOrNull(Object? raw) {
     if (raw == null) return null;
@@ -124,11 +144,15 @@ class ListInfo {
       importedAt: DateTime.fromMillisecondsSinceEpoch(
         asInt(m['importedAtMillis'], 'list.importedAt'),
       ),
+      hasSource: m['hasSource'] == true,
     );
   }
 
   final int entries;
   final DateTime importedAt;
+
+  /// True when the address the list came from is known, so it can be updated automatically.
+  final bool hasSource;
 }
 
 @immutable
@@ -147,6 +171,11 @@ class DnsSettings {
     required this.recentBlockedEnabled,
     required this.userBlock,
     required this.userAllow,
+    this.appFilterMode = AppFilterMode.all,
+    this.appFilterPackages = const [],
+    this.autoConnect = false,
+    this.listAutoUpdate = false,
+    this.connectionLogEnabled = false,
   });
 
   factory DnsSettings.fromMap(Object? raw) {
@@ -172,6 +201,13 @@ class DnsSettings {
           asBool(m['recentBlockedEnabled'], 'recentBlockedEnabled'),
       userBlock: strings('userBlock'),
       userAllow: strings('userAllow'),
+      appFilterMode: AppFilterMode.fromWire(m['appFilterMode']),
+      appFilterPackages: m['appFilterPackages'] is List
+          ? strings('appFilterPackages')
+          : const [],
+      autoConnect: m['autoConnect'] == true,
+      listAutoUpdate: m['listAutoUpdate'] == true,
+      connectionLogEnabled: m['connectionLogEnabled'] == true,
     );
   }
 
@@ -190,6 +226,19 @@ class DnsSettings {
   final bool recentBlockedEnabled;
   final List<String> userBlock;
   final List<String> userAllow;
+
+  /// Which apps the tunnel covers, and the apps that mode refers to.
+  final AppFilterMode appFilterMode;
+  final List<String> appFilterPackages;
+
+  /// Reconnect by itself after a reboot or an app update.
+  final bool autoConnect;
+
+  /// Download the imported block lists again about once a day.
+  final bool listAutoUpdate;
+
+  /// Keep a local, name-free log of connection events.
+  final bool connectionLogEnabled;
 
   DnsServerConfig? get selectedCustom {
     final id = selectedCustomId;
@@ -538,4 +587,82 @@ class ListImportResult {
   final bool truncated;
   final ListInfo? adsList;
   final ListInfo? trackersList;
+}
+
+/// An installed app the user can choose in the per-app setting.
+@immutable
+class InstalledApp {
+  const InstalledApp({
+    required this.package,
+    required this.label,
+    required this.system,
+  });
+
+  factory InstalledApp.fromMap(Object? raw) {
+    final m = asMap(raw, 'app');
+    return InstalledApp(
+      package: asString(m['package'], 'app.package'),
+      label: asString(m['label'], 'app.label'),
+      system: m['system'] == true,
+    );
+  }
+
+  final String package;
+  final String label;
+  final bool system;
+}
+
+enum LogLevelView { info, warn, error }
+
+/// One line of the connection log. It never contains visited site names.
+@immutable
+class LogLine {
+  const LogLine({
+    required this.at,
+    required this.level,
+    required this.category,
+    required this.message,
+  });
+
+  factory LogLine.fromMap(Object? raw) {
+    final m = asMap(raw, 'log line');
+    return LogLine(
+      at: DateTime.fromMillisecondsSinceEpoch(asInt(m['atMillis'], 'log.at')),
+      level: LogLevelView.values.firstWhere(
+        (e) => e.name == m['level'],
+        orElse: () => LogLevelView.info,
+      ),
+      category: asString(m['category'], 'log.category'),
+      message: asString(m['message'], 'log.message'),
+    );
+  }
+
+  final DateTime at;
+  final LogLevelView level;
+  final String category;
+  final String message;
+}
+
+@immutable
+class LogBundle {
+  const LogBundle({
+    required this.enabled,
+    required this.sizeBytes,
+    required this.lines,
+  });
+
+  factory LogBundle.fromMap(Object? raw) {
+    final m = asMap(raw, 'log');
+    return LogBundle(
+      enabled: m['enabled'] == true,
+      sizeBytes: asIntOrNull(m['sizeBytes']) ?? 0,
+      lines: [
+        for (final e in asList(m['entries'], 'log.entries')) LogLine.fromMap(e),
+      ],
+    );
+  }
+
+  final bool enabled;
+  final int sizeBytes;
+  final List<LogLine> lines;
 }

@@ -6,6 +6,7 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'core/app_info.dart';
 import 'core/settings/settings_controller.dart';
 import 'core/settings/settings_gateway.dart';
+import 'core/theme/app_colors.dart';
 import 'core/theme/app_theme.dart';
 import 'core/vpn/vpn_controller.dart';
 import 'core/vpn/vpn_gateway.dart';
@@ -73,6 +74,14 @@ class _CrocodileAppState extends State<CrocodileApp>
       locale: const Locale('ko'),
       supportedLocales: const [Locale('ko'), Locale('en')],
       localizationsDelegates: GlobalMaterialLocalizations.delegates,
+      // Android draws apps edge to edge: without this the last list rows end
+      // up under the system navigation bar (and beside a camera cutout in
+      // landscape). The top is left to the app bars, which handle it
+      // themselves.
+      builder: (context, child) => ColoredBox(
+        color: AppColors.background,
+        child: SafeArea(top: false, child: child ?? const SizedBox.shrink()),
+      ),
       home: HomeScreen(
         controller: _controller,
         settingsController: _settingsController,

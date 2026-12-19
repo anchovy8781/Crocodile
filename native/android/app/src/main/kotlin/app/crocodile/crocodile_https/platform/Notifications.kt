@@ -61,10 +61,10 @@ internal object Notifications {
     }
 
     /** Shown when protection stops without the user asking for it, because DNS is then unprotected. */
-    fun alert(context: Context, text: String) {
+    fun alert(context: Context, text: String, title: String = "DNS 보호가 중단되었습니다") {
         val n = Notification.Builder(context, CHANNEL_ALERT)
             .setSmallIcon(R.drawable.ic_stat_crocodile)
-            .setContentTitle("DNS 보호가 중단되었습니다")
+            .setContentTitle(title)
             .setContentText(text)
             .setStyle(Notification.BigTextStyle().bigText(text))
             .setAutoCancel(true)

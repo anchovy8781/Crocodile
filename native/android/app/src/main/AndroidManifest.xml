@@ -9,6 +9,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <!-- Android 13+: shows the "protection on" notification. Connecting works without it. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Only used when the user turns on "자동 연결": reconnects after a reboot or an app update. -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <application
         android:name="${applicationName}"
@@ -53,6 +55,15 @@
                 android:value="vpn_dns_protection" />
         </service>
 
+        <receiver
+            android:name=".platform.BootReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+
         <!-- Required by the Flutter tool; do not delete. -->
         <meta-data
             android:name="flutterEmbedding"
@@ -61,6 +72,12 @@
 
     <!-- Lets Flutter's text selection toolbar find "process text" handlers. -->
     <queries>
+        <!-- Lets the app list the apps that have a launcher icon (for the per-app setting) without the broad
+             QUERY_ALL_PACKAGES permission. -->
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
         <intent>
             <action android:name="android.intent.action.PROCESS_TEXT" />
             <data android:mimeType="text/plain" />

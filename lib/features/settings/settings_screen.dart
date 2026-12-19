@@ -7,15 +7,15 @@ import '../../core/settings/settings_models.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/vpn/vpn_snapshot.dart' show DnsProtocol;
 import 'about_screen.dart';
+import 'apps_screen.dart';
 import 'blocking_screen.dart';
 import 'dns_servers_screen.dart';
+import 'log_screen.dart';
 import 'privacy_policy_screen.dart';
 import 'stats_screen.dart';
 import 'widgets/settings_widgets.dart';
 
-/// Settings list (spec section 5). Every entry except "VPN 자동 연결" is backed
-/// by the native engine; the one that is not is disabled and marked "준비 중"
-/// instead of showing a control that does nothing.
+/// Settings list (spec section 5). Every entry is backed by the native engine.
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key, required this.controller});
 
@@ -54,6 +54,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final provider = bundle.selectedProvider;
     final protocol = settings.preferDot ? DnsProtocol.dot : DnsProtocol.doh;
     return '${provider?.name ?? settings.providerId} · ${protocol.label} 우선';
+  }
+
+  String _appsSummary(DnsSettings? settings) {
+    if (settings == null) return '보호할 앱 선택';
+    return switch (settings.appFilterMode) {
+      AppFilterMode.all => '모든 앱 보호',
+      AppFilterMode.exclude => '${settings.appFilterPackages.length}개 앱 제외',
+      AppFilterMode.only => '${settings.appFilterPackages.length}개 앱만 보호',
+    };
   }
 
   @override
@@ -118,10 +127,24 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 onChanged:
                     canEdit ? (v) => unawaited(_patch({'connectionBypass': v})) : null,
               ),
-              const _PendingTile(
-                icon: Icons.autorenew_rounded,
-                title: 'VPN 자동 연결',
-                subtitle: '앱을 열면 자동으로 보호를 시작합니다',
+              ListTile(
+                leading: const Icon(Icons.apps_rounded),
+                title: const Text('앱별 설정'),
+                subtitle: Text(_appsSummary(settings)),
+                trailing: const Icon(Icons.chevron_right_rounded),
+                enabled: bundle != null,
+                onTap: () => _open(AppsScreen(controller: _controller)),
+              ),
+              SwitchListTile(
+                secondary: const Icon(Icons.autorenew_rounded),
+                title: const Text('VPN 자동 연결'),
+                subtitle: const Text(
+                  '휴대폰을 다시 켜거나 앱이 업데이트된 뒤 자동으로 보호를 시작합니다. '
+                  'VPN 권한을 한 번 허용해 둔 경우에만 동작하며, 권한이 없으면 알림으로 알려 드립니다.',
+                ),
+                value: settings?.autoConnect ?? false,
+                onChanged:
+                    canEdit ? (v) => unawaited(_patch({'autoConnect': v})) : null,
               ),
               const SectionHeader('차단'),
               SwitchListTile(
@@ -158,6 +181,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 onTap: () =>
                     _open(StatsScreen(gateway: _controller.gateway)),
               ),
+              ListTile(
+                leading: const Icon(Icons.receipt_long_outlined),
+                title: const Text('네트워크 로그'),
+                subtitle: const Text('연결 기록 보기, 파일로 저장, 삭제'),
+                trailing: const Icon(Icons.chevron_right_rounded),
+                enabled: bundle != null,
+                onTap: () => _open(LogScreen(controller: _controller)),
+              ),
               const SectionHeader('정보'),
               ListTile(
                 leading: const Icon(Icons.info_outline_rounded),
@@ -174,43 +205,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ],
           );
         },
-      ),
-    );
-  }
-}
-
-class _PendingTile extends StatelessWidget {
-  const _PendingTile({
-    required this.icon,
-    required this.title,
-    required this.subtitle,
-  });
-
-  final IconData icon;
-  final String title;
-  final String subtitle;
-
-  @override
-  Widget build(BuildContext context) {
-    return ListTile(
-      enabled: false,
-      leading: Icon(icon),
-      title: Text(title),
-      subtitle: Text(subtitle),
-      trailing: DecoratedBox(
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(999),
-          border: Border.all(color: AppColors.borderStrong),
-        ),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-          child: Text(
-            '준비 중',
-            style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                  color: AppColors.textTertiary,
-                ),
-          ),
-        ),
       ),
     );
   }

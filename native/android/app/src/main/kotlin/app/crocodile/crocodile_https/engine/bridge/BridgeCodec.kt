@@ -7,7 +7,10 @@ import app.crocodile.crocodile_https.engine.core.EngineState
 import app.crocodile.crocodile_https.engine.core.RecentBlock
 import app.crocodile.crocodile_https.engine.core.StatsSnapshot
 import app.crocodile.crocodile_https.engine.dns.BlockMode
+import app.crocodile.crocodile_https.engine.settings.AppFilterMode
 import app.crocodile.crocodile_https.engine.settings.AppSettings
+import app.crocodile.crocodile_https.engine.settings.PackageNames
+import app.crocodile.crocodile_https.engine.settings.SettingsLimits
 import app.crocodile.crocodile_https.engine.settings.SettingsCodec
 import app.crocodile.crocodile_https.engine.upstream.ServerCatalog
 import app.crocodile.crocodile_https.engine.upstream.ServerHealthSnapshot
@@ -56,6 +59,11 @@ object BridgeCodec {
         "blockMode" to blockModeName(s.blockMode),
         "blockIpv6" to s.blockIpv6,
         "connectionBypass" to s.connectionBypass,
+        "appFilterMode" to s.appFilterMode.wire,
+        "appFilterPackages" to s.appFilterPackages,
+        "autoConnect" to s.autoConnect,
+        "listAutoUpdate" to s.listAutoUpdate,
+        "connectionLogEnabled" to s.connectionLogEnabled,
         "recentBlockedEnabled" to s.recentBlockedEnabled,
         "userBlock" to s.userBlock,
         "userAllow" to s.userAllow,
@@ -158,6 +166,25 @@ object BridgeCodec {
         if (patch.containsKey("blockTrackers")) s = s.copy(blockTrackers = bool(patch, "blockTrackers"))
         if (patch.containsKey("blockIpv6")) s = s.copy(blockIpv6 = bool(patch, "blockIpv6"))
         if (patch.containsKey("connectionBypass")) s = s.copy(connectionBypass = bool(patch, "connectionBypass"))
+        if (patch.containsKey("autoConnect")) s = s.copy(autoConnect = bool(patch, "autoConnect"))
+        if (patch.containsKey("listAutoUpdate")) s = s.copy(listAutoUpdate = bool(patch, "listAutoUpdate"))
+        if (patch.containsKey("connectionLogEnabled")) s = s.copy(connectionLogEnabled = bool(patch, "connectionLogEnabled"))
+        if (patch.containsKey("appFilterMode")) {
+            val mode = AppFilterMode.parse(patch["appFilterMode"] as? String)
+                ?: throw IllegalArgumentException("알 수 없는 앱 선택 방식입니다.")
+            s = s.copy(appFilterMode = mode)
+        }
+        if (patch.containsKey("appFilterPackages")) {
+            val items = (patch["appFilterPackages"] as? List<*>)
+                ?: throw IllegalArgumentException("앱 목록 형식이 올바르지 않습니다.")
+            val names = items.map { (it as? String ?: throw IllegalArgumentException("앱 목록 형식이 올바르지 않습니다.")).trim() }
+                .filter { it.isNotEmpty() }
+            for (n in names) require(PackageNames.isValid(n)) { "올바르지 않은 앱 이름입니다." }
+            require(names.distinct().size <= SettingsLimits.MAX_APP_PACKAGES) {
+                "앱은 최대 ${SettingsLimits.MAX_APP_PACKAGES}개까지 선택할 수 있습니다."
+            }
+            s = s.copy(appFilterPackages = PackageNames.clean(names))
+        }
         if (patch.containsKey("recentBlockedEnabled")) s = s.copy(recentBlockedEnabled = bool(patch, "recentBlockedEnabled"))
         if (patch.containsKey("blockMode")) {
             s = s.copy(

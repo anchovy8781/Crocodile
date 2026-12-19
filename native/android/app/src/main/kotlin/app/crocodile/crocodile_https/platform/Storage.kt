@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import app.crocodile.crocodile_https.engine.block.BlocklistParser
 import app.crocodile.crocodile_https.engine.core.EngineLog
+import app.crocodile.crocodile_https.engine.core.LogLevel
 import app.crocodile.crocodile_https.engine.settings.AppSettings
 import app.crocodile.crocodile_https.engine.settings.SettingsCodec
 import java.io.File
@@ -16,6 +17,8 @@ internal object LogcatSink {
     fun install() {
         EngineLog.sink = { isError, message, error ->
             if (isError) Log.e(TAG, message, error) else Log.w(TAG, message, error)
+            // Only the message goes into the (opt-in) connection log, never the exception: its text can hold host names.
+            ConnectionLog.record(if (isError) LogLevel.ERROR else LogLevel.WARN, "엔진", message)
         }
     }
 }
@@ -29,8 +32,11 @@ internal enum class ListKind(val key: String) {
     }
 }
 
-/** What is stored about an imported list. The address it came from is deliberately not kept. */
-internal data class ListInfo(val entries: Int, val importedAtMillis: Long)
+/**
+ * What is stored about an imported list. The address it was imported from is kept only so that the list can be
+ * refreshed when the user turns on automatic updates; it is removed together with the list.
+ */
+internal data class ListInfo(val entries: Int, val importedAtMillis: Long, val hasSource: Boolean = false)
 
 /**
  * Settings live in a private SharedPreferences file and imported block lists in the app's private files
@@ -67,7 +73,7 @@ internal class SettingsStore(context: Context) {
 
     /** Writes through a temporary file so a crash never leaves a half-written list behind. */
     @Throws(IOException::class)
-    fun writeList(kind: ListKind, text: String, entries: Int) {
+    fun writeList(kind: ListKind, text: String, entries: Int, sourceUrl: String? = null) {
         if (!dir.isDirectory && !dir.mkdirs()) throw IOException("목록 저장 폴더를 만들지 못했습니다.")
         val target = file(kind)
         val tmp = File(dir, kind.key + ".tmp")
@@ -76,24 +82,27 @@ internal class SettingsStore(context: Context) {
             tmp.delete()
             throw IOException("목록을 저장하지 못했습니다.")
         }
-        val ok = prefs.edit()
+        val editor = prefs.edit()
             .putInt(KEY_COUNT + kind.key, entries)
             .putLong(KEY_AT + kind.key, System.currentTimeMillis())
-            .commit()
+        if (sourceUrl != null) editor.putString(KEY_URL + kind.key, sourceUrl) else editor.remove(KEY_URL + kind.key)
+        val ok = editor.commit()
         if (!ok) throw IOException("목록 정보를 저장하지 못했습니다.")
     }
 
     fun deleteList(kind: ListKind) {
         file(kind).delete()
-        prefs.edit().remove(KEY_COUNT + kind.key).remove(KEY_AT + kind.key).commit()
+        prefs.edit().remove(KEY_COUNT + kind.key).remove(KEY_AT + kind.key).remove(KEY_URL + kind.key).commit()
     }
 
     fun listInfo(kind: ListKind): ListInfo? {
         if (!file(kind).isFile) return null
         val count = prefs.getInt(KEY_COUNT + kind.key, -1)
         val at = prefs.getLong(KEY_AT + kind.key, 0L)
-        return if (count < 0) null else ListInfo(count, at)
+        return if (count < 0) null else ListInfo(count, at, hasSource = listSource(kind) != null)
     }
+
+    fun listSource(kind: ListKind): String? = prefs.getString(KEY_URL + kind.key, null)?.takeIf { it.isNotBlank() }
 
     /** Validates [text] as a block list; throws a Korean message if it is unusable. */
     fun parseForImport(text: String): Pair<Int, Boolean> {
@@ -108,6 +117,7 @@ internal class SettingsStore(context: Context) {
         const val PREFS = "crocodile_settings"
         const val KEY_COUNT = "list.count."
         const val KEY_AT = "list.at."
+        const val KEY_URL = "list.url."
         const val TAG = "CrocodileHTTPS"
     }
 }
