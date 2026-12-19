@@ -168,7 +168,7 @@ TUN 읽기 → IP 파싱(v4/v6) → UDP/TCP 53, 목적지=가상 DNS?
 | 가짜 TUN 왕복(UDP/TCP·IPv4/IPv6·TC 재시도) | **검증됨** (`TunnelE2ETest`) |
 | Android 계층(`platform/`) 컴파일 | **검증됨**: 실제 Android SDK(compileSdk 36)로 CI에서 디버그 APK·릴리스 AAB가 빌드됨(접속 우회 코드 포함, 실행 50359268129). 로컬 `tool/check_android_layer.sh`는 스텁 기준이라 참고용 |
 | 빌드 스크립트의 파일 복사·`minSdk` 패치·서명 블록·재실행·실패 경로 | **검증됨**: 가짜 `flutter`로 시험했고, CI 첫 실행에서 서명 블록(`java.util.Properties`)의 Gradle 컴파일 오류가 드러나 import 방식으로 고쳐 통과(로컬 Gradle 8.14.3으로 재현·수정 확인) |
-| Dart 코드 (`flutter analyze`, `flutter test`) | **검증됨**(CI, Flutter 3.50.3): 경고·오류 0개, 정보 21개(`package:flutter/material.dart` 폐기 안내), 테스트 100개 통과(실행 50359268129) |
+| Dart 코드 (`flutter analyze`, `flutter test`) | **검증됨**(CI, Flutter 3.50.3): 경고·오류 0개, 정보 24개, 테스트 184개 통과(실행 50425783068) |
 | 디버그 APK / 릴리스 AAB | **CI에서 빌드됨**(실행 50359268129). 매니페스트(`aapt2`): 패키지 `app.crocodile.crocodile_https`, `CrocodileVpnService` 선언 확인. debug 키 서명이라 Play 업로드 불가 |
 | 실기기: VPN DNS 적용, DNS·IPv6 누출, 전환, 비공개 DNS, 상시 VPN, FGS | **미검증** — 절차는 [DEVICE_TEST.md](DEVICE_TEST.md) |
 | 실서버(Cloudflare/Google/Quad9/AdGuard) 연결 | **미검증** |

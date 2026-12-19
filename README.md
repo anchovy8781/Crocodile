@@ -9,13 +9,13 @@ Android용 DNS 보호 앱. DNS 질의를 DoH(기본) 또는 DoT로 암호화해 
 
 **이 저장소에는 빌드된 APK/AAB 파일이 들어 있지 않다.** 바이너리는 GitHub Actions가 만들어 실행 결과(Artifacts)로 올린다. 소스를 작성한 환경에는 Flutter SDK와 Android SDK가 없어 거기서는 APK를 만들 수 없었고, 가짜 APK도 넣지 않았다.
 
-GitHub Actions(실행 50360660117, 커밋 908c112)에서 엔진 테스트, `flutter analyze`, `flutter test`, 디버그 APK, 릴리스 AAB까지 통과했다. 그 뒤에 넣은 기능(앱별 설정, 자동 연결, 목록 자동 갱신, 네트워크 로그, 응답 캐시, 속도 개선, 분할 방식 자동 전환)의 CI 결과는 GitHub의 Actions 실행 화면에서 확인한다. CI가 만든 파일은 **debug 키로 서명된 테스트용**이다.
+GitHub Actions(실행 50425783068, 커밋 aecbc89, Flutter 3.50.3)에서 엔진 JUnit 240개, `flutter analyze`(오류·경고 없음, 정보 24개), `flutter test` 184개, 디버그 APK, 릴리스 AAB까지 통과했다. 앱별 설정, 자동 연결, 목록 자동 갱신, 네트워크 로그, 응답 캐시, 속도 개선, 분할 방식 자동 전환이 모두 이 빌드에 들어 있다. CI가 만든 파일은 **debug 키로 서명된 테스트용**이다.
 
 | 영역 | 상태 |
 |---|---|
 | Kotlin 엔진(DNS, DoH/DoT, 터널, 차단, 캐시, 접속 우회 중계, 설정 직렬화) | **JUnit 240개 통과**(로컬, 리눅스 TCP/IP 스택 위 중계 시험·통신사 필터 모형 시험 포함) |
 | Android 계층(VpnService, 브리지, 알림, 저장) | **실제 Android SDK로 컴파일됨**(CI의 디버그 APK·릴리스 AAB 빌드). 동작은 기기에서 확인 전 |
-| Flutter UI + 설정·차단·통계 화면 + 채널 연결 | CI에서 `flutter analyze` 경고·오류 0개(정보 21개: `material.dart` 폐기 안내), `flutter test` **91개 통과** |
+| Flutter UI + 설정·차단·통계·앱별·로그 화면 + 채널 연결 | CI에서 `flutter analyze` 경고·오류 0개(정보 24개), `flutter test` **184개 통과**(화면 겹침 시험 포함) |
 | 빌드 스크립트·CI | **실제 빌드 성공**(첫 실행은 서명 블록의 Gradle 컴파일 오류로 실패 → 수정 후 통과) |
 | 실기기 동작(DNS 적용, 누출 시험 등) | **미검증** |
 
