@@ -27,7 +27,7 @@ Future<void> _openFromList(WidgetTester tester, String label) async {
 
 Future<void> _back(WidgetTester tester) async {
   // tester.pageBack() looks for the English tooltip "Back"; the app is Korean.
-  await tester.tap(find.byType(BackButton));
+  await tester.tap(find.byType(BackButton).last);
   await settle(tester);
 }
 

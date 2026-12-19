@@ -184,7 +184,7 @@ class CrocodileVpnService : VpnService() {
             )
             val handler: PacketHandler = if (settings.connectionBypass) {
                 val relay = RelayEngine(
-                    ProtectingConnector, sink, session.stats, RelayConfig(blockIpv6 = settings.blockIpv6),
+                    ProtectingConnector, sink, session.stats, RelayConfig(blockIpv6 = settings.blockIpv6, mtu = RELAY_MTU),
                     onFatal = { error -> onEngineFatal(error) },
                 )
                 session.relay = relay
@@ -232,7 +232,7 @@ class CrocodileVpnService : VpnService() {
     private fun establishTunnel(settings: AppSettings): ParcelFileDescriptor? {
         val builder = Builder()
             .setSession("Crocodile HTTPS")
-            .setMtu(MTU)
+            .setMtu(if (settings.connectionBypass) RELAY_MTU else MTU)
             .setBlocking(true)
             .addAddress(TunnelAddresses.CLIENT_V4, 32)
             .addAddress(TunnelAddresses.CLIENT_V6, 128)
@@ -365,6 +365,13 @@ class CrocodileVpnService : VpnService() {
 
     private companion object {
         const val MTU = 1500
+
+        /**
+         * With the connection bypass every packet of every app crosses the TUN, and the cost is mostly per packet.
+         * The relay ends the app's TCP itself, so nothing here travels over a real link with a smaller MTU; a big
+         * MTU just means far fewer packets for the same bytes. (Not yet checked on a real device.)
+         */
+        const val RELAY_MTU = 9000
         const val LINK_DEBOUNCE_MS = 2_000L
         const val SUMMARY_MS = 60_000L
     }

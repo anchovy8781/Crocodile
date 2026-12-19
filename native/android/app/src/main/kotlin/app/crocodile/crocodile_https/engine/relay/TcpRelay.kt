@@ -69,6 +69,14 @@ internal class TcpFlow(
 
     val toApp = ByteQueue(TcpRelay.DOWN_CAPACITY)
     var peerWindow = 0
+
+    /** Window scaling (RFC 7323): the shift the app uses for its window field, and ours. Both 0 when not negotiated. */
+    var peerShift = 0
+    var ourShift = 0
+
+    /** An acknowledgement is owed to the app and will go out at the end of the round (or with the next data). */
+    var ackDue = false
+    var ackQueued = false
     var mss = 536
     var serverEof = false
     var finAcked = false
@@ -93,8 +101,9 @@ internal class TcpFlow(
  * record of a connection in several TCP segments (see [ClientHelloSplitter]).
  *
  * All methods must be called from ONE thread (the relay thread), which also owns the [selector]; there is no
- * locking inside. Negotiated: MSS only (no window scaling, SACK or timestamps), so the app's window values
- * are plain 16-bit numbers and recovery is simple go-back-N.
+ * locking inside. Negotiated: MSS and, when the app offers it, window scaling (no SACK or timestamps), so
+ * recovery is simple go-back-N. Acknowledgements for data from the app are sent once per round of processed
+ * packets ([flushAcks]) instead of once per segment.
  */
 internal class TcpRelay(
     private val selector: Selector,
@@ -111,6 +120,8 @@ internal class TcpRelay(
     private val writeScratch = ByteArray(WRITE_CHUNK)
     private val helloScratch = ByteArray(MAX_HELLO)
     private val resuming = ArrayList<TcpFlow>()
+    private val ackQueue = ArrayList<TcpFlow>()
+    private val sendScratch = ByteArray(maxOf(mtu, 1500))
 
     val flowCount: Int get() = flows.size
 
@@ -162,7 +173,11 @@ internal class TcpRelay(
         val key = keyOf(ip, seg)
         val flow = TcpFlow(key, ip.version, ip.src, ip.dst, seg.srcPort, seg.dstPort, channel, now)
         flow.rcvNxt = Seq.add(seg.seq, 1)
-        flow.peerWindow = seg.window
+        flow.peerWindow = seg.window // the window of a SYN is never scaled
+        seg.windowScale?.let {
+            flow.peerShift = it
+            flow.ourShift = OUR_SHIFT
+        }
         flow.iss = random.nextInt().toLong() and 0xFFFFFFFFL
         flow.mss = minOf(seg.mss ?: defaultMss(ip.version), ourMss(ip.version))
         flows[key] = flow
@@ -220,7 +235,7 @@ internal class TcpRelay(
                 f.state = FlowState.ESTABLISHED
                 f.deadline = 0
                 f.retries = 0
-                f.peerWindow = seg.window
+                f.peerWindow = peerWindowOf(f, seg)
             }
             FlowState.ESTABLISHED -> {
                 if (seg.syn) {
@@ -244,7 +259,7 @@ internal class TcpRelay(
             f.toApp.drop(dataAcked)
             if (acked > dataAcked) f.finAcked = true
             f.una = seg.ack
-            f.peerWindow = seg.window
+            f.peerWindow = peerWindowOf(f, seg)
             f.retries = 0
             f.dupAcks = 0
             f.rto = INITIAL_RTO_MS
@@ -254,8 +269,9 @@ internal class TcpRelay(
             }
         } else if (acked == 0) {
             // A duplicate ACK: no data, nothing acknowledged, window not larger (a larger window is just an update).
-            val duplicate = seg.data.isEmpty() && !seg.fin && f.nxt != f.una && seg.window <= f.peerWindow
-            f.peerWindow = seg.window
+            val window = peerWindowOf(f, seg)
+            val duplicate = seg.data.isEmpty() && !seg.fin && f.nxt != f.una && window <= f.peerWindow
+            f.peerWindow = window
             if (duplicate && ++f.dupAcks == 3 && !f.inRecovery) {
                 f.inRecovery = true
                 f.recoverPoint = f.nxt
@@ -270,9 +286,8 @@ internal class TcpRelay(
         val queued = f.toApp.size
         if (queued > 0) {
             val n = minOf(f.mss, queued)
-            val data = ByteArray(n)
-            f.toApp.peek(0, data, 0, n)
-            emit(f, f.una, IpPackets.TCP_ACK or (if (n == queued && !f.serverEof) IpPackets.TCP_PSH else 0), data)
+            f.toApp.peek(0, sendScratch, 0, n)
+            emit(f, f.una, IpPackets.TCP_ACK or (if (n == queued && !f.serverEof) IpPackets.TCP_PSH else 0), sendScratch, 0, n)
         } else if (f.serverEof) {
             emit(f, f.una, IpPackets.TCP_ACK or IpPackets.TCP_FIN, EMPTY)
         }
@@ -312,14 +327,16 @@ internal class TcpRelay(
         if (seg.fin && accepted == maxOf(fresh, 0)) {
             f.appFin = true
             f.rcvNxt = Seq.add(f.rcvNxt, 1)
+            sendAck(f) // the end of the app's stream is acknowledged at once
+        } else {
+            owe(f)
         }
-        sendAck(f)
     }
 
     private fun stashAhead(f: TcpFlow, seg: TcpSegment) {
         val length = seg.data.size
         if (f.aheadBytes + length > TcpRelay.UP_CAPACITY || f.ahead.size >= MAX_AHEAD) return
-        if (Seq.diff(seg.seq, f.rcvNxt) + length > MAX_WINDOW) return // outside any window we have offered
+        if (Seq.diff(seg.seq, f.rcvNxt) + length > (MAX_WINDOW shl f.ourShift)) return // outside any window we have offered
         var i = 0
         while (i < f.ahead.size && Seq.diff(f.ahead[i].seq, seg.seq) < 0) i++
         if (i < f.ahead.size && f.ahead[i].seq == seg.seq && f.ahead[i].data.size >= length) return // already kept
@@ -469,10 +486,11 @@ internal class TcpRelay(
         }
         if (f.state == FlowState.ESTABLISHED) {
             pump(f, now)
-            val w = window(f)
+            val w = availableWindow(f)
             if (w - f.advertised >= maxOf(f.mss * 2, UP_CAPACITY / 4) || (f.advertised < f.mss && w >= f.mss)) sendAck(f)
         }
         if (f.appFin && f.finAcked && f.toServer.size == 0) {
+            if (f.ackDue) sendAck(f)
             discard(f) // both directions are finished and acknowledged
             return
         }
@@ -490,10 +508,9 @@ internal class TcpRelay(
                 val room = f.peerWindow - offset
                 if (room <= 0) break
                 val n = minOf(f.mss, queued - offset, room)
-                val data = ByteArray(n)
-                f.toApp.peek(offset, data, 0, n)
+                f.toApp.peek(offset, sendScratch, 0, n)
                 val flags = IpPackets.TCP_ACK or (if (offset + n == queued) IpPackets.TCP_PSH else 0)
-                emit(f, f.nxt, flags, data)
+                emit(f, f.nxt, flags, sendScratch, 0, n)
                 f.nxt = Seq.add(f.nxt, n)
             } else {
                 emit(f, f.nxt, IpPackets.TCP_ACK or IpPackets.TCP_FIN, EMPTY)
@@ -503,22 +520,61 @@ internal class TcpRelay(
         if (f.nxt != f.una && f.deadline == 0L) f.deadline = now + f.rto
     }
 
-    private fun emit(f: TcpFlow, seq: Long, flags: Int, data: ByteArray, mssOption: Int? = null) {
+    private fun emit(
+        f: TcpFlow,
+        seq: Long,
+        flags: Int,
+        data: ByteArray,
+        dataOffset: Int = 0,
+        dataLength: Int = data.size - dataOffset,
+        mssOption: Int? = null,
+        windowScaleOption: Int? = null,
+    ) {
+        // The window of a SYN is never scaled; every later segment uses the negotiated shift.
+        val shift = if (flags and IpPackets.TCP_SYN != 0) 0 else f.ourShift
+        val bytes = if (shift == 0) minOf(f.toServer.free, MAX_WINDOW) else availableWindow(f)
+        f.advertised = bytes
+        f.ackDue = false // every segment we send carries the latest acknowledgement number
         sink.write(
             IpPackets.buildTcp(
-                f.serverAddr, f.clientAddr, f.serverPort, f.clientPort, seq, f.rcvNxt, flags, window(f), mssOption, data,
+                f.serverAddr, f.clientAddr, f.serverPort, f.clientPort, seq, f.rcvNxt, flags, bytes shr shift,
+                mssOption, data, dataOffset, dataLength, windowScaleOption,
             ),
         )
     }
 
     private fun sendAck(f: TcpFlow) = emit(f, f.nxt, IpPackets.TCP_ACK, EMPTY)
 
-    private fun sendSynAck(f: TcpFlow) = emit(f, f.iss, IpPackets.TCP_SYN or IpPackets.TCP_ACK, EMPTY, ourMss(f.version))
+    private fun sendSynAck(f: TcpFlow) = emit(
+        f, f.iss, IpPackets.TCP_SYN or IpPackets.TCP_ACK, EMPTY, 0, 0, ourMss(f.version),
+        if (f.ourShift != 0) f.ourShift else null,
+    )
 
-    private fun window(f: TcpFlow): Int {
-        val w = minOf(f.toServer.free, MAX_WINDOW)
-        f.advertised = w
-        return w
+    /** How many bytes of window we can announce now (a multiple of the scale, at most what the field can carry). */
+    private fun availableWindow(f: TcpFlow): Int {
+        val w = minOf(f.toServer.free, MAX_WINDOW shl f.ourShift)
+        return (w shr f.ourShift) shl f.ourShift
+    }
+
+    private fun peerWindowOf(f: TcpFlow, seg: TcpSegment): Int = seg.window shl f.peerShift
+
+    /** Remembers that an acknowledgement is due; [flushAcks] sends it unless a data segment carries it first. */
+    private fun owe(f: TcpFlow) {
+        f.ackDue = true
+        if (!f.ackQueued) {
+            f.ackQueued = true
+            ackQueue.add(f)
+        }
+    }
+
+    /** Sends the acknowledgements that are still owed. Called by the relay thread at the end of every round. */
+    fun flushAcks() {
+        if (ackQueue.isEmpty()) return
+        for (f in ackQueue) {
+            f.ackQueued = false
+            if (f.ackDue && f.state != FlowState.CLOSED && f.state != FlowState.CONNECTING) sendAck(f)
+        }
+        ackQueue.clear()
     }
 
     private fun ourMss(version: Int) = mtu - (if (version == 4) 40 else 60)
@@ -648,8 +704,8 @@ internal class TcpRelay(
         FlowKey(ip.version, ByteBuffer.wrap(ip.src), seg.srcPort, ByteBuffer.wrap(ip.dst), seg.dstPort)
 
     companion object {
-        const val UP_CAPACITY = 65_536
-        const val DOWN_CAPACITY = 131_072
+        const val UP_CAPACITY = 131_072
+        const val DOWN_CAPACITY = 262_144
         const val INITIAL_RTO_MS = 300L
         private const val MAX_RTO_MS = 4_000L
         private const val SYN_RTO_MS = 1_000L
@@ -663,6 +719,9 @@ internal class TcpRelay(
         private const val SPLIT_GAP_MS = 10L
         private const val MAX_HELLO = 16_384
         private const val MAX_WINDOW = 65_535
+
+        /** The shift that lets a 16-bit window field describe [UP_CAPACITY]. */
+        private val OUR_SHIFT: Int = generateSequence(0) { it + 1 }.first { (UP_CAPACITY shr it) <= MAX_WINDOW }
         private const val MAX_AHEAD = 64
         private const val READ_CHUNK = 16_384
         private const val WRITE_CHUNK = 16_384

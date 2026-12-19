@@ -108,6 +108,7 @@ class RelayEngine(
                 handleKeys(now)
                 now = clock()
                 tcp.tick(now)
+                tcp.flushAcks()
                 if (now - lastSweep >= SWEEP_MS) {
                     lastSweep = now
                     tcp.sweep(now)

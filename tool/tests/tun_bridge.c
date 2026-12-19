@@ -4,7 +4,8 @@
  *   unshare -n tun_bridge <ipv4-address> -- <command> [args...]
  *
  * Inside the (new) network namespace it
- *   1. creates a TUN device "tun0" (no packet-info header) with <ipv4-address>/24 and MTU 1500,
+ *   1. creates a TUN device "tun0" (no packet-info header) with <ipv4-address>/24 and MTU 1500
+ *      (or the value of the environment variable TUN_MTU),
  *   2. makes tun0 the default route, brings "lo" up,
  *   3. starts <command> in that namespace (its stdout goes to this program's stderr),
  *   4. copies every IP packet the kernel sends to tun0 to stdout as  [u16 big-endian length][packet]
@@ -111,7 +112,10 @@ int main(int argc, char **argv) {
     if (s < 0) die("socket");
     set_addr(s, "tun0", SIOCSIFADDR, addr);
     set_addr(s, "tun0", SIOCSIFNETMASK, "255.255.255.0");
-    if_up(s, "tun0", 1500);
+    int mtu = 1500;
+    const char *mtu_env = getenv("TUN_MTU");
+    if (mtu_env != NULL && atoi(mtu_env) >= 576 && atoi(mtu_env) <= 65000) mtu = atoi(mtu_env);
+    if_up(s, "tun0", mtu);
     if_up(s, "lo", 0);
 
     struct rtentry rt;

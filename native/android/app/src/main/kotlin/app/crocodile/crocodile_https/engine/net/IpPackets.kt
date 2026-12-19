@@ -27,6 +27,8 @@ class TcpSegment(
     val window: Int,
     val mss: Int?,
     val data: ByteArray,
+    /** The window-scale shift offered in a SYN (RFC 7323), or null when the option is absent. */
+    val windowScale: Int? = null,
 ) {
     val syn: Boolean get() = flags and IpPackets.TCP_SYN != 0
     val fin: Boolean get() = flags and IpPackets.TCP_FIN != 0
@@ -140,6 +142,7 @@ object IpPackets {
         val dataOffset = ((p.buf[o + 12].toInt() and 0xF0) shr 4) * 4
         if (dataOffset < TCP_HEADER || dataOffset > p.payloadLength) return null
         var mss: Int? = null
+        var windowScale: Int? = null
         var i = o + TCP_HEADER
         val optEnd = o + dataOffset
         while (i < optEnd) {
@@ -150,6 +153,7 @@ object IpPackets {
             val len = p.buf[i + 1].toInt() and 0xFF
             if (len < 2 || i + len > optEnd) break
             if (kind == 2 && len == 4) mss = u16(p.buf, i + 2)
+            if (kind == 3 && len == 3) windowScale = minOf(p.buf[i + 2].toInt() and 0xFF, 14) // RFC 7323 caps it at 14
             i += len
         }
         return TcpSegment(
@@ -161,6 +165,7 @@ object IpPackets {
             window = u16(p.buf, o + 14),
             mss = mss,
             data = p.buf.copyOfRange(o + dataOffset, o + p.payloadLength),
+            windowScale = windowScale,
         )
     }
 
@@ -187,38 +192,80 @@ object IpPackets {
         window: Int,
         mssOption: Int?,
         data: ByteArray,
+        dataOffset: Int = 0,
+        dataLength: Int = data.size - dataOffset,
+        windowScaleOption: Int? = null,
     ): ByteArray {
-        val hdr = if (mssOption != null) TCP_HEADER + 4 else TCP_HEADER
-        val seg = ByteArray(hdr + data.size)
-        put16(seg, 0, srcPort)
-        put16(seg, 2, dstPort)
-        put32(seg, 4, seq and 0xFFFFFFFFL)
-        put32(seg, 8, ack and 0xFFFFFFFFL)
-        seg[12] = ((hdr / 4) shl 4).toByte()
-        seg[13] = flags.toByte()
-        put16(seg, 14, window)
+        require(dataOffset >= 0 && dataLength >= 0 && dataOffset + dataLength <= data.size) { "bad data range" }
+        val hdr = TCP_HEADER + (if (mssOption != null) 4 else 0) + (if (windowScaleOption != null) 4 else 0)
+        val tcpLen = hdr + dataLength
+        // The packet is built in one array: IP header, TCP header, payload. No intermediate copies.
+        val ipLen = if (src.size == 4) IPV4_HEADER else IPV6_HEADER
+        val out = ByteArray(ipLen + tcpLen)
+        val o = ipLen
+        put16(out, o, srcPort)
+        put16(out, o + 2, dstPort)
+        put32(out, o + 4, seq and 0xFFFFFFFFL)
+        put32(out, o + 8, ack and 0xFFFFFFFFL)
+        out[o + 12] = ((hdr / 4) shl 4).toByte()
+        out[o + 13] = flags.toByte()
+        put16(out, o + 14, window)
+        var opt = o + TCP_HEADER
         if (mssOption != null) {
-            seg[20] = 2
-            seg[21] = 4
-            put16(seg, 22, mssOption)
+            out[opt] = 2
+            out[opt + 1] = 4
+            put16(out, opt + 2, mssOption)
+            opt += 4
         }
-        System.arraycopy(data, 0, seg, hdr, data.size)
-        put16(seg, 16, transportChecksum(src, dst, PROTO_TCP, seg))
-        return wrapIp(src, dst, PROTO_TCP, seg)
+        if (windowScaleOption != null) {
+            out[opt] = 1 // NOP, so that the option ends on a 4-byte boundary
+            out[opt + 1] = 3
+            out[opt + 2] = 3
+            out[opt + 3] = windowScaleOption.toByte()
+        }
+        System.arraycopy(data, dataOffset, out, o + hdr, dataLength)
+        put16(out, o + 16, transportChecksum(src, dst, PROTO_TCP, out, o, tcpLen))
+        writeIpHeader(out, src, dst, PROTO_TCP, tcpLen)
+        return out
     }
 
-    private fun transportChecksum(src: ByteArray, dst: ByteArray, proto: Int, seg: ByteArray): Int {
+    private fun transportChecksum(src: ByteArray, dst: ByteArray, proto: Int, buf: ByteArray, off: Int, len: Int): Int {
         var sum = sum16(src, 0, src.size)
         sum = sum16(dst, 0, dst.size, sum)
         if (src.size == 4) {
             sum += proto.toLong()
-            sum += seg.size.toLong()
+            sum += len.toLong()
         } else {
-            sum += (seg.size ushr 16).toLong()
-            sum += (seg.size and 0xFFFF).toLong()
+            sum += (len ushr 16).toLong()
+            sum += (len and 0xFFFF).toLong()
             sum += proto.toLong()
         }
-        return finishChecksum(sum16(seg, 0, seg.size, sum))
+        return finishChecksum(sum16(buf, off, len, sum))
+    }
+
+    private fun transportChecksum(src: ByteArray, dst: ByteArray, proto: Int, seg: ByteArray): Int =
+        transportChecksum(src, dst, proto, seg, 0, seg.size)
+
+    /** Fills in the IP header at the start of [out], whose payload (already in place) is [payloadLen] bytes long. */
+    private fun writeIpHeader(out: ByteArray, src: ByteArray, dst: ByteArray, proto: Int, payloadLen: Int) {
+        require(src.size == dst.size && (src.size == 4 || src.size == 16)) { "address families differ" }
+        if (src.size == 4) {
+            out[0] = 0x45
+            put16(out, 2, out.size)
+            put16(out, 6, 0x4000) // DF
+            out[8] = 64
+            out[9] = proto.toByte()
+            System.arraycopy(src, 0, out, 12, 4)
+            System.arraycopy(dst, 0, out, 16, 4)
+            put16(out, 10, checksum(out, 0, IPV4_HEADER))
+        } else {
+            out[0] = 0x60
+            put16(out, 4, payloadLen)
+            out[6] = proto.toByte()
+            out[7] = 64
+            System.arraycopy(src, 0, out, 8, 16)
+            System.arraycopy(dst, 0, out, 24, 16)
+        }
     }
 
     private fun wrapIp(src: ByteArray, dst: ByteArray, proto: Int, seg: ByteArray): ByteArray {

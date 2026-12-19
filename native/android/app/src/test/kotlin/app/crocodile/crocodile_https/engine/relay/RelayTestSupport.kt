@@ -239,6 +239,10 @@ internal class KernelSession(
     private val dropFromApp: Double = 0.0,
     private val dropToApp: Double = 0.0,
     seed: Long = 42,
+    /** MTU of the TUN device the client sees (the relay must be configured with the same value). */
+    private val mtu: Int = 1500,
+    /** Turns TCP window scaling off for the client, like an old or unusual TCP stack. */
+    private val noWindowScaling: Boolean = false,
 ) {
     private val random = Random(seed)
     private val process: Process
@@ -260,11 +264,17 @@ internal class KernelSession(
     /** The last packets exchanged, for diagnosing a stall. */
     fun tail(): String = synchronized(history) { history.joinToString("\n") }
 
+    /** The window-scale option of every SYN-ACK the relay sent (null entries: the option was absent). */
+    val synAckScales = java.util.concurrent.CopyOnWriteArrayList<Int?>()
+
     @Volatile var packetsToApp = 0
     @Volatile var droppedToApp = 0
     @Volatile var droppedFromApp = 0
 
     val sink = PacketSink { packet ->
+        IpPackets.parse(packet, packet.size)?.let { ip ->
+            IpPackets.parseTcp(ip)?.let { seg -> if (seg.syn && seg.hasAck) synAckScales.add(seg.windowScale) }
+        }
         if (dropToApp > 0 && synchronized(random) { random.nextDouble() } < dropToApp) {
             note("relay->app", packet, false)
             droppedToApp++
@@ -283,7 +293,13 @@ internal class KernelSession(
     }
 
     init {
-        val full = KernelEnv.prefix!! + listOf("unshare", "-n", KernelEnv.bridge!!, "10.77.0.2", "--") + command
+        val inner = if (noWindowScaling) {
+            listOf("sh", "-c", "sysctl -qw net.ipv4.tcp_window_scaling=0 && exec \"\$@\"", "sh") + command
+        } else {
+            command
+        }
+        val full = KernelEnv.prefix!! + listOf("env", "TUN_MTU=$mtu") +
+            listOf("unshare", "-n", KernelEnv.bridge!!, "10.77.0.2", "--") + inner
         process = ProcessBuilder(full).redirectErrorStream(false).start()
         out = process.outputStream.buffered(65536)
         thread(isDaemon = true, name = "kernel-stderr") {

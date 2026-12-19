@@ -21,7 +21,7 @@ class RelayKernelTest {
         KernelEnv.need("needs a TUN device inside a network namespace (root or sudo -n)", KernelEnv.available)
     }
 
-    private class Outcome(val exit: Int, val output: String, val stats: EngineStats, val toApp: Int, val lost: Int)
+    private class Outcome(val exit: Int, val output: String, val stats: EngineStats, val toApp: Int, val lost: Int, val synAckScales: List<Int?> = emptyList())
 
     private fun run(
         vararg client: String,
@@ -31,6 +31,8 @@ class RelayKernelTest {
         dropToApp: Double = 0.0,
         seconds: Long = 90,
         seed: Long = 42,
+        mtu: Int = 1500,
+        noWindowScaling: Boolean = false,
         setup: (LoopbackConnector) -> Unit,
     ): Outcome {
         val connector = LoopbackConnector()
@@ -46,12 +48,13 @@ class RelayKernelTest {
                 sinkRef.get()?.write(packet)
             },
             stats,
-            RelayConfig(blockIpv6 = blockIpv6, splitHello = split),
+            RelayConfig(blockIpv6 = blockIpv6, splitHello = split, mtu = mtu),
             onFatal = { fatal.set(it) },
         )
         engine.start()
         val session = KernelSession(
             KernelEnv.python(*client), { engine.submit(it) }, dropFromApp = dropFromApp, dropToApp = dropToApp, seed = seed,
+            mtu = mtu, noWindowScaling = noWindowScaling,
         )
         sinkRef.set(session.sink)
         val exit = session.await(seconds)
@@ -59,7 +62,7 @@ class RelayKernelTest {
         engine.stop()
         assertEquals("relay thread failed: ${fatal.get()}", null, fatal.get())
         val out = session.clientOutput.toString()
-        return Outcome(exit, out + "(flows at exit: $flowsLeft)" + (if (exit != 0) "\nlast packets:\n" + session.tail() else ""), stats, session.packetsToApp, session.droppedToApp + session.droppedFromApp)
+        return Outcome(exit, out + "(flows at exit: $flowsLeft)" + (if (exit != 0) "\nlast packets:\n" + session.tail() else ""), stats, session.packetsToApp, session.droppedToApp + session.droppedFromApp, session.synAckScales.toList())
     }
 
     private fun ok(o: Outcome, expectedLine: String) {
@@ -114,9 +117,93 @@ class RelayKernelTest {
         }
     }
 
+    /** The same measurement with the large MTU that the app uses while the bypass is on. */
+    @Test
+    fun throughputWithALargeMtuIsMeasuredToo() {
+        val n = 64 * 1024 * 1024
+        TestServer.download(n).use { server ->
+            val o = run("bench_down", "198.51.100.10", "7022", "$n", seconds = 120, mtu = 9000) { it.tcpRoutes[addr(7022)] = server.port }
+            assertEquals("client output:\n${o.output}", 0, o.exit)
+            val rate = rateOf(o.output, "down")
+            println("MEASURED relay download at MTU 9000: $rate MB/s")
+            assertTrue("download rate collapsed: $rate MB/s", rate > 5.0)
+        }
+        TestServer.uploadDigest().use { server ->
+            val o = run("bench_up", "198.51.100.10", "7023", "$n", seconds = 120, mtu = 9000) { it.tcpRoutes[addr(7023)] = server.port }
+            assertEquals("client output:\n${o.output}", 0, o.exit)
+            val rate = rateOf(o.output, "up")
+            println("MEASURED relay upload at MTU 9000: $rate MB/s")
+            assertTrue("upload rate collapsed: $rate MB/s", rate > 5.0)
+        }
+    }
+
     private fun rateOf(output: String, direction: String): Double =
         Regex("RATE $direction ([0-9.]+) MB/s").find(output)?.groupValues?.get(1)?.toDouble()
             ?: throw AssertionError("no rate line in:\n$output")
+
+    @Test
+    fun windowScalingIsOfferedBackWhenTheAppOffersIt() {
+        TestServer.echo().use { server ->
+            val o = run("echo", "198.51.100.10", "7030", "300000") { it.tcpRoutes[addr(7030)] = server.port }
+            ok(o, "OK echo 300000")
+            val scale = o.synAckScales.single()
+            assertTrue("no window scale in the SYN-ACK", scale != null && scale > 0)
+        }
+    }
+
+    @Test
+    fun anAppWithoutWindowScalingStillGetsEveryByteInBothDirections() {
+        TestServer.echo().use { server ->
+            val o = run("echo", "198.51.100.10", "7031", "1048576", noWindowScaling = true) { it.tcpRoutes[addr(7031)] = server.port }
+            ok(o, "OK echo 1048576")
+            assertEquals("the SYN-ACK must not carry the option when the SYN did not", listOf<Int?>(null), o.synAckScales)
+        }
+        val n = 8 * 1024 * 1024
+        TestServer.download(n).use { server ->
+            ok(run("download", "198.51.100.10", "7032", "$n", noWindowScaling = true) { it.tcpRoutes[addr(7032)] = server.port }, "OK download $n")
+        }
+        TestServer.uploadDigest().use { server ->
+            ok(run("upload", "198.51.100.10", "7033", "4194304", noWindowScaling = true) { it.tcpRoutes[addr(7033)] = server.port }, "OK upload 4194304")
+        }
+    }
+
+    @Test
+    fun aLargeMtuCarriesEveryByteInBothDirections() {
+        TestServer.echo().use { server ->
+            ok(run("echo", "198.51.100.10", "7034", "2097152", mtu = 9000) { it.tcpRoutes[addr(7034)] = server.port }, "OK echo 2097152")
+        }
+        val n = 16 * 1024 * 1024
+        TestServer.download(n).use { server ->
+            ok(run("download", "198.51.100.10", "7035", "$n", mtu = 9000) { it.tcpRoutes[addr(7035)] = server.port }, "OK download $n")
+        }
+        TestServer.uploadDigest().use { server ->
+            ok(run("upload", "198.51.100.10", "7036", "8388608", mtu = 9000) { it.tcpRoutes[addr(7036)] = server.port }, "OK upload 8388608")
+        }
+    }
+
+    @Test
+    fun aLargeMtuRecoversFromPacketLoss() {
+        TestServer.echo().use { server ->
+            for (seed in 1L..2L) {
+                val o = run(
+                    "echo", "198.51.100.10", "7037", "524288", mtu = 9000, dropFromApp = 0.03, dropToApp = 0.03, seconds = 90, seed = seed,
+                ) { it.tcpRoutes[addr(7037)] = server.port }
+                ok(o, "OK echo 524288")
+                assertTrue("the test dropped nothing (seed $seed)", o.lost > 0)
+            }
+        }
+    }
+
+    @Test
+    fun withoutWindowScalingPacketLossIsStillRecovered() {
+        TestServer.echo().use { server ->
+            val o = run(
+                "echo", "198.51.100.10", "7038", "262144", noWindowScaling = true, dropFromApp = 0.04, dropToApp = 0.04, seconds = 90,
+            ) { it.tcpRoutes[addr(7038)] = server.port }
+            ok(o, "OK echo 262144")
+            assertTrue(o.lost > 0)
+        }
+    }
 
     @Test
     fun clientHalfClosesAfterUploadAndStillReceivesTheAnswer() {
