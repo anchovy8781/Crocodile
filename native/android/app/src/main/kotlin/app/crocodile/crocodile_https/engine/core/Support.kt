@@ -40,6 +40,8 @@ data class StatsSnapshot(
     val relayFailures: Long = 0,
     /** Connections whose first TLS record was sent in several segments. */
     val relaySplits: Long = 0,
+    /** Connections whose first TLS record got no answer and was sent again another way. */
+    val relayFallbacks: Long = 0,
     /** Connections and UDP flows open right now. */
     val relayActive: Long = 0,
     /** Queries answered from the in-memory cache. They are not counted as forwarded and have no latency. */
@@ -93,6 +95,7 @@ class EngineStats {
     private val relayOpened = AtomicLong()
     private val relayFailed = AtomicLong()
     private val relaySplit = AtomicLong()
+    private val relayFallback = AtomicLong()
     private val relayActive = AtomicLong()
     private val cacheHit = AtomicLong()
     val recent = RecentBlocked()
@@ -119,6 +122,7 @@ class EngineStats {
     fun onRelayOpened() = relayOpened.incrementAndGet()
     fun onRelayFailed() = relayFailed.incrementAndGet()
     fun onRelaySplit() = relaySplit.incrementAndGet()
+    fun onRelayFallback() = relayFallback.incrementAndGet()
     fun setRelayActive(n: Int) = relayActive.set(n.toLong())
 
     fun snapshot(): StatsSnapshot {
@@ -136,6 +140,7 @@ class EngineStats {
             relayConnections = relayOpened.get(),
             relayFailures = relayFailed.get(),
             relaySplits = relaySplit.get(),
+            relayFallbacks = relayFallback.get(),
             relayActive = relayActive.get(),
             cacheHits = cacheHit.get(),
         )
@@ -144,7 +149,7 @@ class EngineStats {
     fun reset() {
         listOf(
             total, blocked, forwarded, failed, malformed, dropped, truncated, overloaded, latencySum, latencyCount,
-            relayOpened, relayFailed, relaySplit, cacheHit,
+            relayOpened, relayFailed, relaySplit, relayFallback, cacheHit,
         )
             .forEach { it.set(0) }
         recent.clear()

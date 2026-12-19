@@ -202,6 +202,110 @@ internal class TestServer(handler: (Socket) -> Unit) : AutoCloseable {
     }
 }
 
+/** What the simulated network does to a connection whose first TLS record names the blocked site. */
+internal enum class Middlebox {
+    /** Reassembles the first TLS record; on a blocked name it resets the connection. A split in TCP does not help. */
+    RESET_AFTER_REASSEMBLY,
+
+    /** The same, but it silently drops the connection instead of resetting it. */
+    DROP_AFTER_REASSEMBLY,
+
+    /** Resets any connection whose first segment is too short to hold a TLS record header, however it is framed. */
+    RESET_ON_SHORT_FIRST_SEGMENT,
+}
+
+/**
+ * A server that sits behind a simulated filter and, once a hello gets through, behaves like a TLS server that
+ * follows RFC 8446: a handshake message may be spread over several records, and it must arrive whole and unchanged.
+ * The filter sees the byte stream the way the real server socket does, so what it can read is decided only by how
+ * the relay frames and splits the hello. Nothing here decrypts anything.
+ */
+internal class DpiServer(
+    private val box: Middlebox,
+    private val blocked: String,
+    private val hello: ByteArray,
+    /** How long the filter waits before it acts, so that the app can send more first. */
+    private val actDelayMs: Long = 0,
+) : AutoCloseable {
+    val connections = java.util.concurrent.atomic.AtomicInteger()
+    val rejected = java.util.concurrent.atomic.AtomicInteger()
+    val delivered = java.util.concurrent.atomic.AtomicInteger()
+    private val inner = TestServer { s -> serve(s) }
+    val port: Int get() = inner.port
+
+    private fun u16(b: ByteArray, o: Int) = ((b[o].toInt() and 0xFF) shl 8) or (b[o + 1].toInt() and 0xFF)
+
+    private fun serve(s: Socket) {
+        connections.incrementAndGet()
+        s.soTimeout = 15_000
+        val input = s.getInputStream()
+        var buf = ByteArray(0)
+        val chunk = ByteArray(65536)
+        fun more(): Boolean {
+            val n = input.read(chunk)
+            if (n < 0) return false
+            buf += chunk.copyOf(n)
+            return true
+        }
+        if (!more()) return
+        val firstSegment = buf.size
+        var verdict = "pass"
+        if (box == Middlebox.RESET_ON_SHORT_FIRST_SEGMENT) {
+            if (firstSegment < 5) verdict = "reset"
+        } else {
+            // Reassemble the first TLS record, then read the name out of it.
+            while (true) {
+                val total = ClientHello.recordLength(buf, buf.size)
+                if (total == 0 || (total > 0 && buf.size >= total)) break
+                if (!more()) return
+            }
+            val total = ClientHello.recordLength(buf, buf.size)
+            if (total > 0) {
+                val sni = ClientHello.findSni(buf, total)
+                if (sni != null && String(buf, sni.hostOffset, sni.hostLength, Charsets.US_ASCII) == blocked) {
+                    verdict = if (box == Middlebox.RESET_AFTER_REASSEMBLY) "reset" else "drop"
+                }
+            }
+        }
+        if (verdict != "pass" && actDelayMs > 0) Thread.sleep(actDelayMs)
+        when (verdict) {
+            "reset" -> {
+                rejected.incrementAndGet()
+                s.setSoLinger(true, 0)
+                s.close()
+                return
+            }
+            "drop" -> {
+                rejected.incrementAndGet()
+                while (more()) { /* swallow everything, answer nothing */ }
+                return
+            }
+        }
+        // A real server: put the handshake message back together from however many records it came in.
+        var pos = 0
+        val payload = ByteArrayOutputStream()
+        var want = -1
+        while (true) {
+            while (buf.size - pos < 5) if (!more()) return
+            val len = u16(buf, pos + 3)
+            while (buf.size - pos < 5 + len) if (!more()) return
+            payload.write(buf, pos + 5, len)
+            pos += 5 + len
+            val p = payload.toByteArray()
+            if (p.size >= 4) {
+                want = 4 + (((p[1].toInt() and 0xFF) shl 16) or ((p[2].toInt() and 0xFF) shl 8) or (p[3].toInt() and 0xFF))
+                if (p.size >= want) break
+            }
+        }
+        val same = payload.toByteArray().copyOf(want).contentEquals(hello.copyOfRange(5, hello.size))
+        if (same) delivered.incrementAndGet()
+        s.getOutputStream().write((if (same) "HELLO" else "WRONG").toByteArray())
+        while (more()) { /* wait for the client to close */ }
+    }
+
+    override fun close() = inner.close()
+}
+
 internal class UdpEchoServer : AutoCloseable {
     private val socket = DatagramSocket(0, InetAddress.getLoopbackAddress())
     val port: Int get() = socket.localPort

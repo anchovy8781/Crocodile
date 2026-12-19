@@ -169,6 +169,7 @@ class _StatsScreenState extends State<StatsScreen> {
               const SectionHeader('접속 우회'),
               _StatTile('중계한 연결', formatCount(stats.stats.relayConnections)),
               _StatTile('첫 패킷을 나눠 보낸 연결', formatCount(stats.stats.relaySplits)),
+              _StatTile('다른 방식으로 다시 보낸 연결', formatCount(stats.stats.relayFallbacks)),
               _StatTile('연결하지 못한 횟수', formatCount(stats.stats.relayFailures)),
               _StatTile('지금 열린 연결', formatCount(stats.stats.relayActive)),
             ],

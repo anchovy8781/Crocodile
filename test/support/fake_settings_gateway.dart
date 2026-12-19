@@ -117,6 +117,7 @@ Map<String, Object?> sampleStatsMap({
           'relayConnections': 321,
           'relayFailures': 4,
           'relaySplits': 300,
+          'relayFallbacks': 5,
           'relayActive': 17,
         },
       },

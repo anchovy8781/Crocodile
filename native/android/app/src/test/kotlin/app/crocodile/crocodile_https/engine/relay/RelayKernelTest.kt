@@ -338,4 +338,95 @@ class RelayKernelTest {
         assertEquals(hello.size, segments.sum())
         assertTrue("expected a split, got $segments", segments.size >= 3 && segments[0] == 2)
     }
+
+    // ---- sending the hello another way when a filter does not let the first way through
+
+    private fun hex(b: ByteArray) = b.joinToString("") { "%02x".format(it) }
+
+    @Test
+    fun aFilterThatReassemblesTcpResetsTheFirstTryAndTheRecordSplitGetsThrough() {
+        val hello = TlsHello.build("blocked-site.example.com")
+        DpiServer(Middlebox.RESET_AFTER_REASSEMBLY, "blocked-site.example.com", hello).use { server ->
+            val o = run("hello", "198.51.100.10", "443", hex(hello)) { it.tcpRoutes[addr(443)] = server.port }
+            ok(o, "OK hello")
+            val st = o.stats.snapshot()
+            assertEquals("one connection was reset, the second one answered", 2, server.connections.get())
+            assertEquals(1, server.rejected.get())
+            assertEquals("the server got the handshake whole and unchanged from the records", 1, server.delivered.get())
+            assertEquals(1L, st.relayFallbacks)
+            assertEquals("the app has one connection, however many the relay opened", 1L, st.relayConnections)
+        }
+    }
+
+    @Test
+    fun aFilterThatDropsSilentlyIsGivenUpOnAfterTheAnswerTimeout() {
+        val hello = TlsHello.build("blocked-site.example.com")
+        DpiServer(Middlebox.DROP_AFTER_REASSEMBLY, "blocked-site.example.com", hello).use { server ->
+            val o = run("hello", "198.51.100.10", "443", hex(hello)) { it.tcpRoutes[addr(443)] = server.port }
+            ok(o, "OK hello")
+            assertEquals(2, server.connections.get())
+            assertEquals(1, server.delivered.get())
+            assertEquals(1L, o.stats.snapshot().relayFallbacks)
+        }
+    }
+
+    @Test
+    fun afterTwoWaysFailTheHelloIsSentAsItCame() {
+        val hello = TlsHello.build("blocked-site.example.com")
+        DpiServer(Middlebox.RESET_ON_SHORT_FIRST_SEGMENT, "unused.example", hello).use { server ->
+            val o = run("hello", "198.51.100.10", "443", hex(hello)) { it.tcpRoutes[addr(443)] = server.port }
+            ok(o, "OK hello")
+            assertEquals("tcp split, record split, then plain", 3, server.connections.get())
+            assertEquals(2, server.rejected.get())
+            assertEquals(1, server.delivered.get())
+            assertEquals(2L, o.stats.snapshot().relayFallbacks)
+        }
+    }
+
+    @Test
+    fun theRelayLearnsWhichWayWorksAndStartsWithItNextTime() {
+        val hello = TlsHello.build("blocked-site.example.com")
+        DpiServer(Middlebox.RESET_AFTER_REASSEMBLY, "blocked-site.example.com", hello).use { server ->
+            val o = run("hello_many", "198.51.100.10", "443", hex(hello), "6") { it.tcpRoutes[addr(443)] = server.port }
+            ok(o, "OK hello_many")
+            assertEquals("only the very first connection needed a second try", 1L, o.stats.snapshot().relayFallbacks)
+            assertEquals(7, server.connections.get())
+            assertEquals(6, server.delivered.get())
+        }
+    }
+
+    @Test
+    fun aHelloThatIsNotBlockedNeedsNoSecondTry() {
+        val hello = TlsHello.build("fine-site.example.com")
+        DpiServer(Middlebox.RESET_AFTER_REASSEMBLY, "blocked-site.example.com", hello).use { server ->
+            // A name the filter does not care about gets through on the first try, whatever the framing.
+            val o = run("hello_many", "198.51.100.10", "443", hex(hello), "3") { it.tcpRoutes[addr(443)] = server.port }
+            ok(o, "OK hello_many")
+            assertEquals(0L, o.stats.snapshot().relayFallbacks)
+            assertEquals(3, server.connections.get())
+        }
+    }
+
+    @Test
+    fun aHelloFollowedByMoreBytesIsNeverReplayed() {
+        val hello = TlsHello.build("blocked-site.example.com")
+        // The filter acts only after the app has sent more: by then the server side has seen a request the relay
+        // must not repeat. (Had it acted at once, repeating the bare hello would have been right.)
+        DpiServer(Middlebox.RESET_AFTER_REASSEMBLY, "blocked-site.example.com", hello, actDelayMs = 300).use { server ->
+            val o = run("hello_then_more", "198.51.100.10", "443", hex(hello)) { it.tcpRoutes[addr(443)] = server.port }
+            ok(o, "OK reset")
+            assertEquals("the connection is not opened a second time", 1, server.connections.get())
+            assertEquals(0L, o.stats.snapshot().relayFallbacks)
+        }
+    }
+
+    @Test
+    fun trafficThatIsNotAHelloIsNeverReplayed() {
+        TestServer.aborting().use { server ->
+            val o = run("reset", "198.51.100.10", "7020") { it.tcpRoutes[addr(7020)] = server.port }
+            ok(o, "OK reset")
+            assertEquals(0L, o.stats.snapshot().relayFallbacks)
+            assertEquals(1, o.stats.snapshot().relayConnections.toInt())
+        }
+    }
 }

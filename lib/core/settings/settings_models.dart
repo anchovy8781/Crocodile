@@ -381,6 +381,7 @@ class ConnectionStats {
     this.relayConnections = 0,
     this.relayFailures = 0,
     this.relaySplits = 0,
+    this.relayFallbacks = 0,
     this.relayActive = 0,
     this.cacheHits = 0,
   });
@@ -398,6 +399,7 @@ class ConnectionStats {
       relayConnections: _countOrZero(m['relayConnections']),
       relayFailures: _countOrZero(m['relayFailures']),
       relaySplits: _countOrZero(m['relaySplits']),
+      relayFallbacks: _countOrZero(m['relayFallbacks']),
       relayActive: _countOrZero(m['relayActive']),
       cacheHits: _countOrZero(m['cacheHits']),
     );
@@ -415,6 +417,9 @@ class ConnectionStats {
   final int relayConnections;
   final int relayFailures;
   final int relaySplits;
+
+  /// Connections whose first packet got no answer and was sent again another way.
+  final int relayFallbacks;
   final int relayActive;
 
   /// Requests answered from the engine's in-memory cache (not counted in [forwarded]).

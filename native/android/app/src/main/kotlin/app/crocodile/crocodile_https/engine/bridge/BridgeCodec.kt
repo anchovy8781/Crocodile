@@ -94,6 +94,7 @@ object BridgeCodec {
         "relayConnections" to (s?.relayConnections ?: 0L),
         "relayFailures" to (s?.relayFailures ?: 0L),
         "relaySplits" to (s?.relaySplits ?: 0L),
+        "relayFallbacks" to (s?.relayFallbacks ?: 0L),
         "relayActive" to (s?.relayActive ?: 0L),
         "cacheHits" to (s?.cacheHits ?: 0L),
     )

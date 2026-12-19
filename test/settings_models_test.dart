@@ -165,6 +165,7 @@ void main() {
       expect(on.relayConnections, 321);
       expect(on.relayFailures, 4);
       expect(on.relaySplits, 300);
+      expect(on.relayFallbacks, 5);
       expect(on.relayActive, 17);
     });
 

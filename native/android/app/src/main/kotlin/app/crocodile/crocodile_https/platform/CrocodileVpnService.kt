@@ -70,7 +70,7 @@ class CrocodileVpnService : VpnService() {
                         LogLevel.INFO, "요약",
                         "DNS 질의 ${s.totalQueries} · 차단 ${s.blockedQueries} · 전달 ${s.forwardedQueries} · 실패 ${s.failedQueries}" +
                             (if (s.relayConnections > 0 || s.relayFailures > 0) {
-                                " | 접속 중계 ${s.relayConnections} · 분할 ${s.relaySplits} · 연결 실패 ${s.relayFailures} · 열린 연결 ${s.relayActive}"
+                                " | 접속 중계 ${s.relayConnections} · 분할 ${s.relaySplits} · 재시도 ${s.relayFallbacks} · 연결 실패 ${s.relayFailures} · 열린 연결 ${s.relayActive}"
                             } else {
                                 ""
                             }),

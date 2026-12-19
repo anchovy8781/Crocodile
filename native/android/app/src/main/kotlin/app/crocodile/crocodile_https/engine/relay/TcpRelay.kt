@@ -36,7 +36,7 @@ internal class TcpFlow(
     val serverAddr: ByteArray,
     val clientPort: Int,
     val serverPort: Int,
-    val channel: SocketChannel,
+    var channel: SocketChannel,
     val createdAt: Long,
 ) {
     var selectionKey: SelectionKey? = null
@@ -57,6 +57,21 @@ internal class TcpFlow(
     var cuts = IntArray(0)
     var cutIndex = 0
     var resumeAt = 0L
+
+    // The way the first TLS record is sent, and what is needed to send it again another way (see HelloStrategy).
+    var strategy = HelloStrategy.TCP_SPLIT
+    var rescuable = false // a ClientHello with a server name was seen
+    var splitCounted = false
+    var helloLength = 0
+    var helloOut: ByteArray? = null // the bytes to write instead of the first [helloLength] bytes of toServer
+    var helloPos = 0
+    var helloSentAt = 0L
+    var retained: ByteArray? = null // the first bytes the app sent, kept until the server answers
+    var retainedLen = 0
+    var retainBroken = false
+    var serverAnswered = false
+    var reconnecting = false
+    var reconnectStartedAt = 0L
 
     /** Segments that arrived ahead of a hole, kept (sorted by sequence number) until the hole is filled. */
     val ahead = ArrayList<Pending>()
@@ -120,6 +135,7 @@ internal class TcpRelay(
     private val writeScratch = ByteArray(WRITE_CHUNK)
     private val helloScratch = ByteArray(MAX_HELLO)
     private val resuming = ArrayList<TcpFlow>()
+    private val strategies = StrategySelector()
     private val ackQueue = ArrayList<TcpFlow>()
     private val sendScratch = ByteArray(maxOf(mtu, 1500))
 
@@ -173,6 +189,7 @@ internal class TcpRelay(
         val key = keyOf(ip, seg)
         val flow = TcpFlow(key, ip.version, ip.src, ip.dst, seg.srcPort, seg.dstPort, channel, now)
         flow.rcvNxt = Seq.add(seg.seq, 1)
+        flow.strategy = strategies.start()
         flow.peerWindow = seg.window // the window of a SYN is never scaled
         seg.windowScale?.let {
             flow.peerShift = it
@@ -319,6 +336,7 @@ internal class TcpRelay(
         if (fresh > 0) {
             accepted = minOf(fresh, f.toServer.free)
             if (accepted > 0 && f.toServer.put(seg.data, skip, accepted)) {
+                retain(f, seg.data, skip, accepted)
                 f.rcvNxt = Seq.add(f.rcvNxt, accepted)
                 f.acceptedFromApp += accepted
             }
@@ -357,6 +375,7 @@ internal class TcpRelay(
             if (fresh <= 0) continue // fully received already
             val take = minOf(fresh, f.toServer.free)
             if (take > 0 && f.toServer.put(p.data, skipBytes, take)) {
+                retain(f, p.data, skipBytes, take)
                 f.rcvNxt = Seq.add(f.rcvNxt, take)
                 f.acceptedFromApp += take
             }
@@ -376,13 +395,20 @@ internal class TcpRelay(
         try {
             if (ops and SelectionKey.OP_CONNECT != 0 && f.state == FlowState.CONNECTING) {
                 if (f.channel.finishConnect()) onConnected(f, now)
+            } else if (ops and SelectionKey.OP_CONNECT != 0 && f.reconnecting) {
+                if (f.channel.finishConnect()) onReconnected(f, now)
             }
+            if (f.reconnecting) return
             if (f.state != FlowState.CONNECTING && ops and SelectionKey.OP_READ != 0) readServer(f, now)
-            if (f.state != FlowState.CONNECTING && f.state != FlowState.CLOSED && ops and SelectionKey.OP_WRITE != 0) {
+            if (f.reconnecting || f.state == FlowState.CLOSED) return
+            if (f.state != FlowState.CONNECTING && ops and SelectionKey.OP_WRITE != 0) {
                 drainToServer(f, now)
             }
         } catch (e: IOException) {
-            // The server reset the connection, was unreachable, or timed out. The app sees a reset, like a direct connection.
+            // The server reset the connection, was unreachable, or timed out. Before the hello was answered, that may
+            // be a filter that disliked how it was sent: then it is sent again another way. Otherwise the app sees a
+            // reset, like a direct connection.
+            if (f.state == FlowState.ESTABLISHED && !f.reconnecting && tryRescue(f, now)) return
             if (f.state == FlowState.CONNECTING) stats.onRelayFailed()
             abort(f, true)
             return
@@ -403,10 +429,12 @@ internal class TcpRelay(
             readBuffer.limit(minOf(READ_CHUNK, room))
             val n = f.channel.read(readBuffer)
             if (n < 0) {
+                if (f.readFromServer == 0L && tryRescue(f, now)) return
                 f.serverEof = true
                 break
             }
             if (n == 0) break
+            if (!f.serverAnswered) serverAnswered(f)
             f.toApp.put(readBuffer.array(), 0, n)
             f.readFromServer += n
             f.lastActive = now
@@ -415,26 +443,43 @@ internal class TcpRelay(
 
     /** Writes queued app bytes to the server. Throws on I/O errors; the caller aborts the flow. */
     private fun drainToServer(f: TcpFlow, now: Long) {
-        if (f.helloPhase != HelloPhase.DONE || f.resumeAt != 0L) return
+        if (f.helloPhase != HelloPhase.DONE || f.resumeAt != 0L || f.reconnecting) return
+        val hello = f.helloOut
+        if (hello != null) {
+            while (f.helloPos < hello.size) {
+                var n = hello.size - f.helloPos
+                if (f.cutIndex < f.cuts.size) n = minOf(n, f.cuts[f.cutIndex] - f.helloPos)
+                val w = f.channel.write(ByteBuffer.wrap(hello, f.helloPos, n))
+                if (w <= 0) return
+                f.helloPos += w
+                f.written += w
+                if (f.cutIndex < f.cuts.size && f.helloPos >= f.cuts[f.cutIndex]) {
+                    f.cutIndex++
+                    if (f.helloPos < hello.size) {
+                        // Let this piece leave the machine as a packet of its own before the next one is written.
+                        // Written back to back, the kernel may merge them again (TCP autocorking) and the split
+                        // would be lost.
+                        f.resumeAt = now + SPLIT_GAP_MS
+                        resuming.add(f)
+                        return
+                    }
+                }
+                if (w < n) return
+            }
+            f.helloOut = null
+            f.helloSentAt = now
+        }
         while (f.toServer.size > 0) {
-            var n = minOf(f.toServer.size, WRITE_CHUNK)
-            if (f.cutIndex < f.cuts.size) n = minOf(n, (f.cuts[f.cutIndex] - f.written).toInt())
+            val n = minOf(f.toServer.size, WRITE_CHUNK)
             f.toServer.peek(0, writeScratch, 0, n)
             val w = f.channel.write(ByteBuffer.wrap(writeScratch, 0, n))
             if (w <= 0) break
             f.toServer.drop(w)
             f.written += w
-            if (f.cutIndex < f.cuts.size && f.written >= f.cuts[f.cutIndex]) {
-                f.cutIndex++
-                // Let this piece leave the machine as a packet of its own before the next one is written. Written
-                // back to back, the kernel may merge them again (TCP autocorking) and the split would be lost.
-                f.resumeAt = now + SPLIT_GAP_MS
-                resuming.add(f)
-                return
-            }
             if (w < n) break
         }
-        if (f.appFin && f.toServer.size == 0 && !f.shutdownDone) {
+        if (f.helloLength > 0 && f.helloSentAt == 0L && f.written >= f.helloLength) f.helloSentAt = now
+        if (f.appFin && f.toServer.size == 0 && f.helloOut == null && !f.shutdownDone) {
             f.shutdownDone = true
             f.channel.shutdownOutput()
         }
@@ -462,13 +507,138 @@ internal class TcpRelay(
         when {
             record == 0 || record > MAX_HELLO -> f.helloPhase = HelloPhase.DONE // not TLS: pass it through untouched
             record in 1..head -> {
-                f.cuts = ClientHelloSplitter.cuts(helloScratch, record)
-                f.cutIndex = 0
+                val bytes = helloScratch.copyOf(record)
+                val plan = HelloPlanner.plan(f.strategy, bytes)
                 f.helloPhase = HelloPhase.DONE
-                if (f.cuts.isNotEmpty()) stats.onRelaySplit()
+                f.helloLength = record
+                f.rescuable = ClientHello.findSni(bytes, record) != null
+                f.cutIndex = 0
+                f.helloPos = 0
+                if (plan.splits) {
+                    f.cuts = plan.cuts
+                    f.helloOut = plan.bytes
+                    f.toServer.drop(record) // the planned bytes are written from [helloOut] instead
+                    if (!f.splitCounted) {
+                        f.splitCounted = true
+                        stats.onRelaySplit()
+                    }
+                } else {
+                    f.cuts = IntArray(0)
+                    f.helloOut = null
+                }
             }
             now - f.helloStartedAt > HELLO_WAIT_MS || f.appFin -> f.helloPhase = HelloPhase.DONE // never hold bytes back for long
         }
+    }
+
+    // ------------------------------------------------------------------ sending the hello another way
+
+    /** Keeps the first bytes the app sends (at most [MAX_RETAIN]) so they can be sent again on a new connection. */
+    private fun retain(f: TcpFlow, data: ByteArray, off: Int, len: Int) {
+        if (!splitHello || f.retainBroken || f.serverAnswered || len <= 0) return
+        val used = f.retainedLen
+        if (used + len > MAX_RETAIN) {
+            f.retainBroken = true
+            f.retained = null
+            return
+        }
+        var buf = f.retained
+        if (buf == null || used + len > buf.size) {
+            buf = (buf ?: ByteArray(0)).copyOf(minOf(MAX_RETAIN, maxOf(used + len, maxOf(buf?.size ?: 0, 1024) * 2)))
+            f.retained = buf
+        }
+        System.arraycopy(data, off, buf, used, len)
+        f.retainedLen = used + len
+    }
+
+    /** The server sent its first byte: the way the hello was sent worked, and the saved bytes are no longer needed. */
+    private fun serverAnswered(f: TcpFlow) {
+        f.serverAnswered = true
+        if (f.rescuable) strategies.recordSuccess(f.strategy)
+        f.retained = null
+        f.retainedLen = 0
+        f.retainBroken = true
+    }
+
+    /**
+     * Only a ClientHello that was the app's whole first flight is ever sent again: nothing else went out, so the
+     * server cannot have acted on anything, and no request can be repeated. Everything else (an HTTP request, early
+     * data, a hello followed by more bytes) is never replayed.
+     */
+    private fun canRescue(f: TcpFlow): Boolean {
+        if (!splitHello || !f.rescuable || f.reconnecting || f.state != FlowState.ESTABLISHED) return false
+        if (f.serverAnswered || f.readFromServer != 0L || f.retainBroken || f.appFin) return false
+        if (f.retainedLen != f.helloLength || f.acceptedFromApp != f.helloLength.toLong()) return false
+        return f.strategy.next != null
+    }
+
+    /** Opens a new connection to the same server and sends the saved hello again with the next method. */
+    private fun tryRescue(f: TcpFlow, now: Long): Boolean {
+        if (!canRescue(f)) return false
+        val saved = f.retained ?: return false
+        val next = f.strategy.next ?: return false
+        val channel = try {
+            connector.openTcp(f.serverAddr, f.serverPort)
+        } catch (e: IOException) {
+            return false
+        } catch (e: RuntimeException) {
+            EngineLog.error("relay could not open a connection again", e)
+            return false
+        }
+        val key = try {
+            channel.register(selector, SelectionKey.OP_CONNECT, f)
+        } catch (e: IOException) {
+            try { channel.close() } catch (_: IOException) { }
+            return false
+        } catch (e: RuntimeException) {
+            try { channel.close() } catch (_: IOException) { }
+            return false
+        }
+        strategies.recordFailure(f.strategy)
+        f.selectionKey?.cancel()
+        try {
+            f.channel.close()
+        } catch (_: IOException) {
+        }
+        resuming.remove(f)
+        f.channel = channel
+        f.selectionKey = key
+        f.reconnecting = true
+        f.reconnectStartedAt = now
+        f.strategy = next
+        f.helloPhase = HelloPhase.WAITING
+        f.helloOut = null
+        f.helloPos = 0
+        f.helloSentAt = 0
+        f.cuts = IntArray(0)
+        f.cutIndex = 0
+        f.resumeAt = 0
+        f.written = 0
+        f.serverEof = false
+        f.shutdownDone = false
+        f.toServer.clear()
+        f.toServer.put(saved, 0, f.retainedLen)
+        stats.onRelayFallback()
+        EngineLog.warn("a connection was sent again with another hello method")
+        try {
+            if (channel.isConnected) onReconnected(f, now) else updateInterest(f)
+        } catch (e: IOException) {
+            abort(f, true)
+        }
+        return true
+    }
+
+    private fun onReconnected(f: TcpFlow, now: Long) {
+        try {
+            f.channel.socket().tcpNoDelay = true
+        } catch (e: IOException) {
+            EngineLog.warn("could not set TCP_NODELAY", e)
+        }
+        f.reconnecting = false
+        f.lastActive = now
+        evaluateHello(f, now) // the saved hello is planned again with the new method
+        updateInterest(f)
+        drainToServer(f, now)
     }
 
     // ------------------------------------------------------------------ sending to the app
@@ -621,8 +791,17 @@ internal class TcpRelay(
     }
 
     private fun sweepEstablished(f: TcpFlow, now: Long) {
+        if (f.reconnecting) {
+            if (now - f.reconnectStartedAt > CONNECT_TIMEOUT_MS) abort(f, true)
+            return
+        }
         if (f.helloPhase == HelloPhase.COLLECTING) afterInput(f, now)
         if (f.state == FlowState.CLOSED) return
+        if (f.helloSentAt != 0L && f.helloOut == null && f.readFromServer == 0L && now - f.helloSentAt > ANSWER_TIMEOUT_MS &&
+            canRescue(f) && tryRescue(f, now)
+        ) {
+            return // nothing came back: a filter may be dropping this hello silently
+        }
         if (f.deadline != 0L && now >= f.deadline) {
             if (++f.retries > MAX_RETRIES) {
                 abort(f, true)
@@ -656,11 +835,13 @@ internal class TcpRelay(
         val key = f.selectionKey ?: return
         if (!key.isValid) return
         var ops = 0
-        if (f.state == FlowState.CONNECTING) {
+        if (f.state == FlowState.CONNECTING || f.reconnecting) {
             ops = SelectionKey.OP_CONNECT
         } else {
             if (!f.serverEof && f.toApp.free > 0) ops = ops or SelectionKey.OP_READ
-            if (f.toServer.size > 0 && f.helloPhase == HelloPhase.DONE && f.resumeAt == 0L) ops = ops or SelectionKey.OP_WRITE
+            if ((f.toServer.size > 0 || f.helloOut != null) && f.helloPhase == HelloPhase.DONE && f.resumeAt == 0L) {
+                ops = ops or SelectionKey.OP_WRITE
+            }
         }
         if (key.interestOps() != ops) key.interestOps(ops)
     }
@@ -716,6 +897,8 @@ internal class TcpRelay(
         private const val HALF_CLOSED_IDLE_MS = 5 * 60_000L
         private const val PROBE_MS = 1_000L
         private const val HELLO_WAIT_MS = 700L
+        private const val ANSWER_TIMEOUT_MS = 3_000L
+        private const val MAX_RETAIN = 16_384
         private const val SPLIT_GAP_MS = 10L
         private const val MAX_HELLO = 16_384
         private const val MAX_WINDOW = 65_535

@@ -203,6 +203,37 @@ def hello(ip, port, hex_bytes):
     print("OK hello", flush=True)
 
 
+def hello_many(ip, port, hex_bytes, count):
+    """The same hello on `count` connections, one after the other; every one must be answered."""
+    for i in range(int(count)):
+        s = connect(ip, port)
+        s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        s.sendall(bytes.fromhex(hex_bytes))
+        answer = recv_all(s, limit=5)
+        s.close()
+        if answer != b"HELLO":
+            fail("hello %d answer %r" % (i, answer))
+    print("OK hello_many", count, flush=True)
+
+
+def hello_then_more(ip, port, hex_bytes):
+    """A hello followed by more bytes from the app: whatever happens, the relay must not replay it. Expects a reset."""
+    s = connect(ip, port)
+    s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    try:
+        s.sendall(bytes.fromhex(hex_bytes))
+        time.sleep(0.05)
+        s.sendall(b"more-bytes-after-the-hello")
+        data = s.recv(100)
+        if data:
+            data = s.recv(100)
+        fail("expected a reset, read %r" % data)
+    except (ConnectionResetError, BrokenPipeError):
+        print("OK reset", flush=True)
+    finally:
+        s.close()
+
+
 def udp(ip, port):
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     s.settimeout(10)
@@ -262,6 +293,10 @@ def main():
         parallel(ip, port, int(args[0]), int(args[1]))
     elif scenario == "hello":
         hello(ip, port, args[0])
+    elif scenario == "hello_many":
+        hello_many(ip, port, args[0], args[1])
+    elif scenario == "hello_then_more":
+        hello_then_more(ip, port, args[0])
     elif scenario == "udp":
         udp(ip, port)
     elif scenario == "silent_udp":

@@ -10,24 +10,27 @@ import 'support/pump_app.dart';
 /// not fit: on a small phone, with the largest text size, and with a system
 /// navigation bar that covers the bottom of the window.
 
-Future<void> _scrollTo(WidgetTester tester, Finder target) async {
-  await tester.scrollUntilVisible(
-    target,
-    200,
-    scrollable: find.byType(Scrollable).first,
-  );
+/// Brings [target] into view by asking its own scrollable to do it. No pointer is involved, so this cannot
+/// miss because another route or a half-finished transition covers the list.
+Future<void> _reveal(WidgetTester tester, Finder target) async {
+  if (target.evaluate().isEmpty) {
+    // Rows far down a lazily built list do not exist until they are scrolled near.
+    await tester.scrollUntilVisible(
+      target,
+      200,
+      scrollable: find
+          .descendant(of: find.byType(Scaffold).last, matching: find.byType(Scrollable))
+          .first,
+    );
+  }
+  expect(target, findsWidgets, reason: 'the row is not on this screen at all');
+  await tester.ensureVisible(target.first);
   await tester.pump();
 }
 
-Future<void> _openFromList(WidgetTester tester, String label) async {
-  await _scrollTo(tester, find.text(label));
-  await tester.tap(find.text(label));
-  await settle(tester);
-}
-
-Future<void> _back(WidgetTester tester) async {
-  // tester.pageBack() looks for the English tooltip "Back"; the app is Korean.
-  await tester.tap(find.byType(BackButton).last);
+Future<void> _open(WidgetTester tester, String label) async {
+  await _reveal(tester, find.text(label));
+  await tester.tap(find.text(label).first);
   await settle(tester);
 }
 
@@ -36,63 +39,73 @@ void _expectNoLayoutError(WidgetTester tester, String where) {
   expect(error, isNull, reason: where);
 }
 
+/// Every check starts from a freshly started app and goes one way only (never back), so one screen that
+/// misbehaves cannot hide or break the checks of the others.
+Future<void> _start(WidgetTester tester, Size size, double scale) async {
+  tester.platformDispatcher.textScaleFactorTestValue = scale;
+  addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+  await pumpApp(
+    tester,
+    const UnavailableVpnGateway(),
+    settingsGateway: FakeSettingsGateway(),
+    size: size,
+  );
+  _expectNoLayoutError(tester, 'home');
+  await openSettings(tester);
+  _expectNoLayoutError(tester, 'settings');
+}
+
 void main() {
   const sizes = <Size>[Size(320, 568), Size(360, 640), Size(412, 892)];
   const scales = <double>[1.0, 2.0];
+  const screens = <String>[
+    'DNS 서버 선택',
+    '앱별 설정',
+    '차단 목록·응답 방식',
+    '네트워크 로그',
+    '연결 통계·서버 상태',
+    '앱 정보',
+    '개인정보 처리방침',
+  ];
 
   for (final size in sizes) {
     for (final scale in scales) {
-      testWidgets(
-        'every screen fits at ${size.width.toInt()}x${size.height.toInt()}, text x$scale',
-        (tester) async {
-          tester.platformDispatcher.textScaleFactorTestValue = scale;
-          addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      final where = '${size.width.toInt()}x${size.height.toInt()}, text x$scale';
 
-          final fake = FakeSettingsGateway();
-          await pumpApp(
-            tester,
-            const UnavailableVpnGateway(),
-            settingsGateway: fake,
-            size: size,
-          );
-          _expectNoLayoutError(tester, 'home');
+      testWidgets('home and settings fit at $where', (tester) async {
+        await _start(tester, size, scale);
+      });
 
-          await openSettings(tester);
-          _expectNoLayoutError(tester, 'settings');
+      for (final label in screens) {
+        testWidgets('"$label" fits at $where', (tester) async {
+          await _start(tester, size, scale);
+          await _open(tester, label);
+          _expectNoLayoutError(tester, label);
+        });
+      }
 
-          for (final label in const [
-            'DNS 서버 선택',
-            '앱별 설정',
-            '차단 목록·응답 방식',
-            '네트워크 로그',
-            '연결 통계·서버 상태',
-            '앱 정보',
-            '개인정보 처리방침',
-          ]) {
-            await _openFromList(tester, label);
-            _expectNoLayoutError(tester, label);
-            await _back(tester);
-          }
+      testWidgets('the app list fits at $where', (tester) async {
+        await _start(tester, size, scale);
+        await _open(tester, '앱별 설정');
+        await _open(tester, '선택한 앱만 보호');
+        _expectNoLayoutError(tester, 'apps list');
+      });
 
-          // Per-app screen with a list showing.
-          await _openFromList(tester, '앱별 설정');
-          await _openFromList(tester, '선택한 앱만 보호');
-          _expectNoLayoutError(tester, 'apps list');
-          await _back(tester);
+      testWidgets('the import dialog fits at $where', (tester) async {
+        await _start(tester, size, scale);
+        await _open(tester, '차단 목록·응답 방식');
+        await _reveal(tester, find.byTooltip('가져오기'));
+        await tester.tap(find.byTooltip('가져오기').first);
+        await settle(tester);
+        _expectNoLayoutError(tester, 'import dialog');
+      });
 
-          // Block list screen: the import dialog and the domain editor.
-          await _openFromList(tester, '차단 목록·응답 방식');
-          await _scrollTo(tester, find.byTooltip('가져오기').first);
-          await tester.tap(find.byTooltip('가져오기').first);
-          await settle(tester);
-          _expectNoLayoutError(tester, 'import dialog');
-          await tapText(tester, '취소');
-          await _openFromList(tester, '직접 차단할 도메인');
-          _expectNoLayoutError(tester, 'domain editor');
-          await _back(tester);
-          await _back(tester);
-        },
-      );
+      testWidgets('the domain editor fits at $where', (tester) async {
+        await _start(tester, size, scale);
+        await _open(tester, '차단 목록·응답 방식');
+        await _open(tester, '직접 차단할 도메인');
+        _expectNoLayoutError(tester, 'domain editor');
+      });
     }
   }
 
@@ -115,9 +128,12 @@ void main() {
     await openSettings(tester);
 
     final last = find.text('개인정보 처리방침');
-    await _scrollTo(tester, last);
+    await _reveal(tester, last);
     // Scroll to the very end.
-    await tester.drag(find.byType(Scrollable).first, const Offset(0, -2000));
+    await tester.drag(
+      find.descendant(of: find.byType(Scaffold).last, matching: find.byType(Scrollable)).first,
+      const Offset(0, -2000),
+    );
     await tester.pump();
 
     final bottom = tester.getBottomLeft(last).dy;
