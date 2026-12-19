@@ -42,6 +42,8 @@ data class StatsSnapshot(
     val relaySplits: Long = 0,
     /** Connections and UDP flows open right now. */
     val relayActive: Long = 0,
+    /** Queries answered from the in-memory cache. They are not counted as forwarded and have no latency. */
+    val cacheHits: Long = 0,
 )
 
 /** One entry of the optional in-memory "recently blocked" list. */
@@ -92,6 +94,7 @@ class EngineStats {
     private val relayFailed = AtomicLong()
     private val relaySplit = AtomicLong()
     private val relayActive = AtomicLong()
+    private val cacheHit = AtomicLong()
     val recent = RecentBlocked()
 
     fun onQuery() = total.incrementAndGet()
@@ -107,6 +110,7 @@ class EngineStats {
         latencyCount.incrementAndGet()
     }
 
+    fun onCacheHit() = cacheHit.incrementAndGet()
     fun onFailed() = failed.incrementAndGet()
     fun onMalformed() = malformed.incrementAndGet()
     fun onDropped() = dropped.incrementAndGet()
@@ -133,13 +137,14 @@ class EngineStats {
             relayFailures = relayFailed.get(),
             relaySplits = relaySplit.get(),
             relayActive = relayActive.get(),
+            cacheHits = cacheHit.get(),
         )
     }
 
     fun reset() {
         listOf(
             total, blocked, forwarded, failed, malformed, dropped, truncated, overloaded, latencySum, latencyCount,
-            relayOpened, relayFailed, relaySplit,
+            relayOpened, relayFailed, relaySplit, cacheHit,
         )
             .forEach { it.set(0) }
         recent.clear()

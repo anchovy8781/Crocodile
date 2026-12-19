@@ -3,6 +3,7 @@ package app.crocodile.crocodile_https.engine.core
 import app.crocodile.crocodile_https.engine.block.Blocker
 import app.crocodile.crocodile_https.engine.block.Verdict
 import app.crocodile.crocodile_https.engine.dns.BlockMode
+import app.crocodile.crocodile_https.engine.dns.DnsCache
 import app.crocodile.crocodile_https.engine.dns.DnsConst
 import app.crocodile.crocodile_https.engine.dns.DnsFormatException
 import app.crocodile.crocodile_https.engine.dns.DnsMessages
@@ -16,7 +17,7 @@ import app.crocodile.crocodile_https.engine.upstream.UpstreamServer
 import java.io.IOException
 import java.security.SecureRandom
 
-enum class ResolutionKind { BLOCKED, FORWARDED, FAILED, UNSUPPORTED }
+enum class ResolutionKind { BLOCKED, FORWARDED, CACHED, FAILED, UNSUPPORTED }
 
 class Resolution(
     val response: ByteArray,
@@ -40,6 +41,8 @@ class DnsResolver(
     private val queryTimeoutMs: Int = 5000,
     private val attemptTimeoutMs: Int = 3500,
     private val random: SecureRandom = SecureRandom(),
+    /** Optional answer cache. Null means every query goes upstream. */
+    private val cache: DnsCache? = null,
 ) {
     @Volatile
     var blockMode: BlockMode = BlockMode.NULL_IP
@@ -59,13 +62,24 @@ class DnsResolver(
             return Resolution(DnsResponses.blocked(q, blockMode), ResolutionKind.BLOCKED)
         }
 
+        cache?.get(q)?.let { cached ->
+            stats.onCacheHit()
+            return Resolution(cached, ResolutionKind.CACHED)
+        }
+
         val forwarded = forward(q, queryTimeoutMs)
         if (forwarded != null) {
             stats.onForwarded(forwarded.latencyMs)
+            cache?.put(q, forwarded.response)
             return forwarded
         }
         stats.onFailed()
         return Resolution(DnsResponses.servFail(q), ResolutionKind.FAILED)
+    }
+
+    /** Forgets every cached answer (the protection stopped or the servers changed). */
+    fun clearCache() {
+        cache?.clear()
     }
 
     /** Sends a real query for a neutral public name through the normal path. Does not touch the counters. */

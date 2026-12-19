@@ -41,11 +41,16 @@ class ProtectionChip extends StatelessWidget {
               child: const SizedBox(width: 8, height: 8),
             ),
             const SizedBox(width: 8),
-            Text(
-              _text,
-              style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                    color: AppColors.textPrimary,
-                  ),
+            // Flexible: with a large system font the text wraps instead of
+            // running out of the chip.
+            Flexible(
+              child: Text(
+                _text,
+                textAlign: TextAlign.center,
+                style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                      color: AppColors.textPrimary,
+                    ),
+              ),
             ),
           ],
         ),

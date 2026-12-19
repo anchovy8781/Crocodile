@@ -106,6 +106,7 @@ Map<String, Object?> sampleStatsMap({
         'total': 1234,
         'blocked': 56,
         'forwarded': 1100,
+        'cacheHits': 77,
         'failed': 3,
         'malformed': 1,
         'dropped': 2,

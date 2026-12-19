@@ -160,6 +160,7 @@ class _StatsScreenState extends State<StatsScreen> {
             _StatTile('전체 DNS 요청', formatCount(stats.stats.total)),
             _StatTile('차단한 요청', formatCount(stats.stats.blocked)),
             _StatTile('암호화 서버로 전달', formatCount(stats.stats.forwarded)),
+            _StatTile('캐시에서 바로 응답', formatCount(stats.stats.cacheHits)),
             _StatTile('실패한 요청', formatCount(stats.stats.failed)),
             _StatTile('평균 응답속도', formatLatency(stats.stats.averageLatency)),
             _StatTile('잘못된 형식의 질의', formatCount(stats.stats.malformed)),

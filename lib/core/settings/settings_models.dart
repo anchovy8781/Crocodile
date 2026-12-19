@@ -382,6 +382,7 @@ class ConnectionStats {
     this.relayFailures = 0,
     this.relaySplits = 0,
     this.relayActive = 0,
+    this.cacheHits = 0,
   });
 
   factory ConnectionStats.fromMap(Object? raw) {
@@ -398,6 +399,7 @@ class ConnectionStats {
       relayFailures: _countOrZero(m['relayFailures']),
       relaySplits: _countOrZero(m['relaySplits']),
       relayActive: _countOrZero(m['relayActive']),
+      cacheHits: _countOrZero(m['cacheHits']),
     );
   }
 
@@ -414,6 +416,9 @@ class ConnectionStats {
   final int relayFailures;
   final int relaySplits;
   final int relayActive;
+
+  /// Requests answered from the engine's in-memory cache (not counted in [forwarded]).
+  final int cacheHits;
 
   bool get relayUsed => relayConnections > 0 || relayFailures > 0 || relayActive > 0;
 

@@ -39,6 +39,8 @@ class DnsQuery(
     val questionEnd: Int,
     /** UDP payload size advertised through EDNS(0), or null if the query has no OPT record. */
     val ednsUdpSize: Int?,
+    /** The DNSSEC-OK bit of the query's OPT record (false without one). */
+    val ednsDo: Boolean = false,
 ) {
     val opcode: Int get() = (flags shr 11) and 0xF
 }
@@ -49,7 +51,10 @@ object DnsMessages {
     fun u16(b: ByteArray, o: Int): Int = ((b[o].toInt() and 0xFF) shl 8) or (b[o + 1].toInt() and 0xFF)
 
     class Name(val text: String, val next: Int)
-    private class RecordHeader(val type: Int, val klass: Int, val end: Int)
+    private class RecordHeader(val type: Int, val klass: Int, val ttl: Long, val ttlOffset: Int, val end: Int)
+
+    /** TTL fields of the non-OPT records of a message: where each one is, and its value. */
+    class TtlScan(val offsets: IntArray, val ttls: LongArray, val answerCount: Int)
 
     /**
      * Reads a (possibly compressed) domain name. Labels are lower-cased (ASCII only).
@@ -99,10 +104,38 @@ object DnsMessages {
         if (p + 10 > buf.size) throw DnsFormatException("truncated record")
         val type = u16(buf, p)
         val klass = u16(buf, p + 2)
+        val ttl = (u16(buf, p + 4).toLong() shl 16) or u16(buf, p + 6).toLong()
         val rdLen = u16(buf, p + 8)
         val end = p + 10 + rdLen
         if (end > buf.size) throw DnsFormatException("record data overruns message")
-        return RecordHeader(type, klass, end)
+        return RecordHeader(type, klass, ttl, p + 4, end)
+    }
+
+    /**
+     * Lists the TTL fields of every record except OPT (whose "TTL" holds flags). A TTL with the top bit set
+     * is read as 0, as RFC 2181 says.
+     */
+    fun scanTtls(msg: ByteArray): TtlScan {
+        if (msg.size < 12) throw DnsFormatException("short message")
+        val qd = u16(msg, 4)
+        val an = u16(msg, 6)
+        val records = an + u16(msg, 8) + u16(msg, 10)
+        var pos = 12
+        for (i in 0 until qd) {
+            pos = readName(msg, pos).next + 4
+            if (pos > msg.size) throw DnsFormatException("truncated question")
+        }
+        val offsets = ArrayList<Int>()
+        val ttls = ArrayList<Long>()
+        for (i in 0 until records) {
+            val h = readRecordHeader(msg, pos)
+            if (h.type != DnsConst.TYPE_OPT) {
+                offsets.add(h.ttlOffset)
+                ttls.add(if (h.ttl > 0x7FFFFFFFL) 0L else h.ttl)
+            }
+            pos = h.end
+        }
+        return TtlScan(offsets.toIntArray(), ttls.toLongArray(), an)
     }
 
     /** Parses a standard single-question query. Throws [DnsFormatException] when it is not one. */
@@ -125,13 +158,17 @@ object DnsMessages {
 
         var pos = questionEnd
         var edns: Int? = null
+        var ednsDo = false
         val records = an + ns + ar
         for (i in 0 until records) {
             val h = readRecordHeader(raw, pos)
-            if (h.type == DnsConst.TYPE_OPT && i >= an + ns) edns = h.klass
+            if (h.type == DnsConst.TYPE_OPT && i >= an + ns) {
+                edns = h.klass
+                ednsDo = (h.ttl and 0x8000L) != 0L
+            }
             pos = h.end
         }
-        return DnsQuery(raw, u16(raw, 0), flags, qn.text, type, klass, questionEnd, edns)
+        return DnsQuery(raw, u16(raw, 0), flags, qn.text, type, klass, questionEnd, edns, ednsDo)
     }
 
     /**

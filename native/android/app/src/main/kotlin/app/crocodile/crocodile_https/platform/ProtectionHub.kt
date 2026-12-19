@@ -11,6 +11,7 @@ import app.crocodile.crocodile_https.engine.core.EngineStats
 import app.crocodile.crocodile_https.engine.core.DnsResolver
 import app.crocodile.crocodile_https.engine.core.BoundedExecutor
 import app.crocodile.crocodile_https.engine.core.TunnelEngine
+import app.crocodile.crocodile_https.engine.dns.DnsCache
 import app.crocodile.crocodile_https.engine.relay.RelayEngine
 import app.crocodile.crocodile_https.engine.settings.AppSettings
 import app.crocodile.crocodile_https.engine.settings.ServerPlan
@@ -76,7 +77,7 @@ internal class ProtectionSession private constructor(
             val pool = ServerPool(ServerPlan.build(settings))
             val transport = EncryptedDnsTransport(TlsConnector(ProtectingSockets, DefaultTlsFactory()))
             val blocker = Blocker(rules, settings.blockSettings)
-            val resolver = DnsResolver(pool, transport, blocker, stats)
+            val resolver = DnsResolver(pool, transport, blocker, stats, cache = DnsCache())
             resolver.blockMode = settings.blockMode
             val executor = BoundedExecutor.create(threads = 8, queue = 256, namePrefix = "crocodile-dns")
             return ProtectionSession(settings, stats, pool, transport, blocker, resolver, executor, settings.blockIpv6, settings.connectionBypass)

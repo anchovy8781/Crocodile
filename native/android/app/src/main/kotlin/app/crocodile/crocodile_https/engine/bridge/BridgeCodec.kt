@@ -95,6 +95,7 @@ object BridgeCodec {
         "relayFailures" to (s?.relayFailures ?: 0L),
         "relaySplits" to (s?.relaySplits ?: 0L),
         "relayActive" to (s?.relayActive ?: 0L),
+        "cacheHits" to (s?.cacheHits ?: 0L),
     )
 
     fun healthMap(h: ServerHealthSnapshot): Map<String, Any?> = mapOf(
