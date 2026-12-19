@@ -117,7 +117,8 @@ class BridgeCodecTest {
         for (p in providers) {
             @Suppress("UNCHECKED_CAST")
             val servers = p["servers"] as List<Map<String, Any?>>
-            assertEquals(setOf("doh", "dot"), servers.map { it["protocol"] }.toSet())
+            val expected = if (p["id"] == "adguard") setOf("doh", "dot", "doq") else setOf("doh", "dot")
+            assertEquals(expected, servers.map { it["protocol"] }.toSet())
         }
     }
 }

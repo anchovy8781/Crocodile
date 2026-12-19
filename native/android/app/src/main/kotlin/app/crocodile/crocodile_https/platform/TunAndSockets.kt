@@ -5,10 +5,12 @@ import app.crocodile.crocodile_https.engine.core.EngineLog
 import app.crocodile.crocodile_https.engine.core.TunDevice
 import app.crocodile.crocodile_https.engine.net.PacketSink
 import app.crocodile.crocodile_https.engine.relay.RemoteConnector
+import app.crocodile.crocodile_https.engine.upstream.DatagramProvider
 import app.crocodile.crocodile_https.engine.upstream.SocketProvider
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
+import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
@@ -77,6 +79,29 @@ internal class TunPacketSink(private val device: AndroidTunDevice) : PacketSink 
  * never loop back into the tunnel. If protecting fails the connection is refused (fail-safe), never made
  * unprotected.
  */
+internal object ProtectingDatagrams : DatagramProvider {
+    @Throws(IOException::class)
+    override fun open(address: InetAddress, port: Int): DatagramSocket {
+        val socket = DatagramSocket(null)
+        try {
+            // Binding creates the descriptor, which must exist before it can be protected.
+            socket.bind(InetSocketAddress(0))
+            val service = ProtectionHub.vpnService()
+            if (service != null && !service.protect(socket)) {
+                throw IOException("UDP 소켓을 VPN 터널에서 제외하지 못했습니다.")
+            }
+            socket.connect(InetSocketAddress(address, port))
+            return socket
+        } catch (e: IOException) {
+            socket.close()
+            throw e
+        } catch (e: RuntimeException) {
+            socket.close()
+            throw IOException("UDP 소켓을 준비하지 못했습니다.", e)
+        }
+    }
+}
+
 internal object ProtectingSockets : SocketProvider {
     @Throws(IOException::class)
     override fun connect(address: InetAddress, port: Int, timeoutMs: Int): Socket {

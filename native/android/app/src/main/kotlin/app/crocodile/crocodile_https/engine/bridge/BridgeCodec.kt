@@ -26,7 +26,11 @@ import java.security.SecureRandom
 /** Converts between engine types and the plain maps/lists that cross the Flutter platform channel. */
 object BridgeCodec {
 
-    fun protocol(t: Transport): String = if (t == Transport.DOH) "doh" else "dot"
+    fun protocol(t: Transport): String = when (t) {
+        Transport.DOH -> "doh"
+        Transport.DOT -> "dot"
+        Transport.DOQ -> "doq"
+    }
 
     private fun blockModeName(m: BlockMode): String = if (m == BlockMode.NULL_IP) "nullIp" else "nxdomain"
 
@@ -54,6 +58,7 @@ object BridgeCodec {
     fun settingsMap(s: AppSettings): Map<String, Any?> = mapOf(
         "providerId" to s.providerId,
         "preferDot" to s.preferDot,
+        "preferDoq" to s.preferDoq,
         "providerFailover" to s.providerFailover,
         "selectedCustomId" to s.selectedCustomId,
         "customServers" to s.customServers.map(::serverMap),
@@ -168,6 +173,7 @@ object BridgeCodec {
             }
         }
         if (patch.containsKey("preferDot")) s = s.copy(preferDot = bool(patch, "preferDot"))
+        if (patch.containsKey("preferDoq")) s = s.copy(preferDoq = bool(patch, "preferDoq"))
         if (patch.containsKey("providerFailover")) s = s.copy(providerFailover = bool(patch, "providerFailover"))
         if (patch.containsKey("blockAds")) s = s.copy(blockAds = bool(patch, "blockAds"))
         if (patch.containsKey("blockTrackers")) s = s.copy(blockTrackers = bool(patch, "blockTrackers"))
@@ -262,7 +268,8 @@ object BridgeCodec {
         val transport = when (args["protocol"]) {
             "doh" -> Transport.DOH
             "dot" -> Transport.DOT
-            else -> throw IllegalArgumentException("프로토콜은 DoH 또는 DoT여야 합니다.")
+            "doq" -> Transport.DOQ
+            else -> throw IllegalArgumentException("프로토콜은 DoH, DoT 또는 DoQ여야 합니다.")
         }
         val name = (args["name"] as? String)?.trim().orEmpty()
         val host = (args["host"] as? String)?.trim()?.lowercase().orEmpty()

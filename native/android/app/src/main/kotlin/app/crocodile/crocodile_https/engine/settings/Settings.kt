@@ -16,6 +16,8 @@ data class AppSettings(
     val providerId: String = ServerCatalog.DEFAULT_PROVIDER_ID,
     /** Prefer DoT over DoH within the selected provider. DoH is the default. */
     val preferDot: Boolean = false,
+    /** Try DoQ (QUIC, UDP) servers first. Off by default: some networks drop UDP 853. */
+    val preferDoq: Boolean = false,
     /** Also fail over to other built-in providers (changes who sees the queries, so it is opt-in). */
     val providerFailover: Boolean = false,
     val customServers: List<UpstreamServer> = emptyList(),
@@ -123,8 +125,10 @@ object ServerPlan {
 
         fun ofProvider(id: String): List<UpstreamServer> {
             val servers = ServerCatalog.builtIn.filter { it.providerId == id }
-            val (preferred, other) = servers.partition { (it.transport == Transport.DOT) == s.preferDot }
-            return preferred + other
+            val tcp = servers.filter { it.transport != Transport.DOQ }
+            val (preferred, other) = tcp.partition { (it.transport == Transport.DOT) == s.preferDot }
+            val quic = servers.filter { it.transport == Transport.DOQ }
+            return if (s.preferDoq) quic + preferred + other else preferred + other + quic
         }
 
         val primary = ServerCatalog.providers.firstOrNull { it.id == s.providerId }?.id ?: ServerCatalog.DEFAULT_PROVIDER_ID
@@ -164,6 +168,7 @@ object SettingsCodec {
     fun encode(s: AppSettings): Map<String, String> = mapOf(
         "providerId" to s.providerId,
         "preferDot" to s.preferDot.toString(),
+        "preferDoq" to s.preferDoq.toString(),
         "providerFailover" to s.providerFailover.toString(),
         "customServers" to s.customServers.joinToString("\n") { encodeServer(it) },
         "selectedCustomId" to (s.selectedCustomId ?: ""),
@@ -196,6 +201,7 @@ object SettingsCodec {
         return AppSettings(
             providerId = provider,
             preferDot = bool("preferDot", d.preferDot),
+            preferDoq = bool("preferDoq", d.preferDoq),
             providerFailover = bool("providerFailover", d.providerFailover),
             customServers = custom,
             selectedCustomId = selected,

@@ -307,7 +307,7 @@ internal class VpnBridge(private val activity: Activity, messenger: BinaryMessen
         if (!benchmarking.compareAndSet(false, true)) throw IllegalArgumentException("다른 측정이 진행 중입니다.")
         try {
             val connector = TlsConnector(ProtectingSockets, DefaultTlsFactory())
-            return BridgeCodec.benchmarkMap(ServerBenchmark(connector).measure(server))
+            return BridgeCodec.benchmarkMap(ServerBenchmark(connector, ProtectingDatagrams).measure(server))
         } finally {
             benchmarking.set(false)
         }

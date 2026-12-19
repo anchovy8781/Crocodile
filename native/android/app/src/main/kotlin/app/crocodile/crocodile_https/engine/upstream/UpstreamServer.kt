@@ -6,6 +6,7 @@ import java.net.UnknownHostException
 enum class Transport(val label: String) {
     DOH("DoH"),
     DOT("DoT"),
+    DOQ("DoQ"),
 }
 
 /**
@@ -43,6 +44,7 @@ data class UpstreamServer(
         get() = when (transport) {
             Transport.DOH -> "https://$host${if (port == 443) "" else ":$port"}$path"
             Transport.DOT -> "tls://$host${if (port == 853) "" else ":$port"}"
+            Transport.DOQ -> "quic://$host${if (port == 853) "" else ":$port"}"
         }
 }
 
@@ -98,7 +100,7 @@ object ServerValidator {
     }
 }
 
-/** A DNS provider, which may offer both a DoH and a DoT endpoint. */
+/** A DNS provider, which may offer DoH, DoT and DoQ endpoints. */
 data class Provider(val id: String, val name: String, val description: String, val filtering: Boolean)
 
 /**
@@ -122,6 +124,9 @@ object ServerCatalog {
     private fun dot(p: String, name: String, host: String, ips: List<String>, filtering: Boolean) =
         UpstreamServer("$p-dot", p, "$name (DoT)", Transport.DOT, host, 853, "", ips, filtering)
 
+    private fun doq(p: String, name: String, host: String, ips: List<String>, filtering: Boolean) =
+        UpstreamServer("$p-doq", p, "$name (DoQ)", Transport.DOQ, host, 853, "", ips, filtering)
+
     private val cloudflareIps = listOf("1.1.1.1", "1.0.0.1", "2606:4700:4700::1111", "2606:4700:4700::1001")
     private val googleIps = listOf("8.8.8.8", "8.8.4.4", "2001:4860:4860::8888", "2001:4860:4860::8844")
     private val quad9Ips = listOf("9.9.9.9", "149.112.112.112", "2620:fe::fe", "2620:fe::9")
@@ -136,6 +141,8 @@ object ServerCatalog {
         dot("quad9", "Quad9", "dns.quad9.net", quad9Ips, true),
         doh("adguard", "AdGuard", "dns.adguard-dns.com", adguardIps, true),
         dot("adguard", "AdGuard", "dns.adguard-dns.com", adguardIps, true),
+        // DoQ is only listed for providers that publish a DoQ endpoint (RFC 9250, UDP 853).
+        doq("adguard", "AdGuard", "dns.adguard-dns.com", adguardIps, true),
     )
 
     fun find(id: String): UpstreamServer? = builtIn.firstOrNull { it.id == id }

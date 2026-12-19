@@ -297,18 +297,22 @@ class DotClient(
 }
 
 /** Routes each exchange to the client that matches the server's protocol. */
-class EncryptedDnsTransport(connector: TlsConnector) : DnsTransport {
+class EncryptedDnsTransport(connector: TlsConnector, datagrams: DatagramProvider? = null) : DnsTransport {
     private val doh = DohClient(connector)
     private val dot = DotClient(connector)
+    private val doq: DnsTransport? = datagrams?.let { DoqClient(it) }
 
     override fun exchange(server: UpstreamServer, query: ByteArray, timeoutMs: Int): ByteArray =
         when (server.transport) {
             Transport.DOH -> doh.exchange(server, query, timeoutMs)
             Transport.DOT -> dot.exchange(server, query, timeoutMs)
+            Transport.DOQ -> (doq ?: throw UpstreamFailure(UpstreamFailure.Kind.NETWORK, "DoQ is not available on this transport"))
+                .exchange(server, query, timeoutMs)
         }
 
     override fun close() {
         doh.close()
         dot.close()
+        doq?.close()
     }
 }

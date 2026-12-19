@@ -99,8 +99,8 @@ class DnsResolver(
         for (server in pool.candidates()) {
             val remainingMs = ((deadline - System.nanoTime()) / 1_000_000L).toInt()
             if (remainingMs <= 0) break
-            // RFC 8484 recommends ID 0 over HTTP; DoT uses a random ID per query.
-            val upstreamId = if (server.transport == Transport.DOH) 0 else random.nextInt(0x10000)
+            // RFC 8484 recommends ID 0 over HTTP and RFC 9250 requires it over QUIC; DoT uses a random ID.
+            val upstreamId = if (server.transport == Transport.DOT) random.nextInt(0x10000) else 0
             val upstreamQuery = DnsMessages.withId(q.raw, upstreamId)
             val started = System.nanoTime()
             try {

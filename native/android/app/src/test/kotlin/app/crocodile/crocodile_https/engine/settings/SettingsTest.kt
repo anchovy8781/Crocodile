@@ -89,12 +89,22 @@ class SettingsTest {
     }
 
     @Test
+    fun doqIsTriedLastUnlessPreferredAndNeverMixesProviders() {
+        val def = ServerPlan.build(AppSettings(providerId = "adguard"))
+        assertEquals(listOf("adguard-doh", "adguard-dot", "adguard-doq"), def.map { it.id })
+        val first = ServerPlan.build(AppSettings(providerId = "adguard", preferDoq = true))
+        assertEquals(listOf("adguard-doq", "adguard-doh", "adguard-dot"), first.map { it.id })
+        val dotFirst = ServerPlan.build(AppSettings(providerId = "adguard", preferDoq = true, preferDot = true))
+        assertEquals(listOf("adguard-doq", "adguard-dot", "adguard-doh"), dotFirst.map { it.id })
+    }
+
+    @Test
     fun crossProviderFailoverIsAppendedOnlyWhenEnabled() {
         val off = ServerPlan.build(AppSettings(providerId = "quad9"))
         assertTrue(off.all { it.providerId == "quad9" })
         val on = ServerPlan.build(AppSettings(providerId = "quad9", providerFailover = true))
         assertEquals("quad9", on.first().providerId)
-        assertEquals(8, on.size)
+        assertEquals(9, on.size) // 4 providers x (DoH + DoT) + AdGuard's DoQ
         assertEquals(on.size, on.map { it.id }.toSet().size)
     }
 

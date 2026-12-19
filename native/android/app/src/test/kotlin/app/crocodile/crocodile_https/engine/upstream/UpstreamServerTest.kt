@@ -34,14 +34,15 @@ class UpstreamServerTest {
             assertTrue(s.addresses.isNotEmpty())
             when (s.transport) {
                 Transport.DOH -> { assertEquals(443, s.port); assertEquals("/dns-query", s.path) }
-                Transport.DOT -> assertEquals(853, s.port)
+                Transport.DOT, Transport.DOQ -> assertEquals(853, s.port)
             }
             assertTrue(ServerCatalog.providers.any { it.id == s.providerId })
         }
-        // every provider offers both protocols
+        // every provider offers DoH and DoT; only AdGuard (which publishes a DoQ endpoint) also lists DoQ
         for (p in ServerCatalog.providers) {
             val t = ServerCatalog.builtIn.filter { it.providerId == p.id }.map { it.transport }.toSet()
-            assertEquals(setOf(Transport.DOH, Transport.DOT), t)
+            val expected = if (p.id == "adguard") setOf(Transport.DOH, Transport.DOT, Transport.DOQ) else setOf(Transport.DOH, Transport.DOT)
+            assertEquals(expected, t)
         }
         assertNotNull(ServerCatalog.find("${ServerCatalog.DEFAULT_PROVIDER_ID}-doh"))
     }

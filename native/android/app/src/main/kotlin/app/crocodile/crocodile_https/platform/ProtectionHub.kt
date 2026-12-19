@@ -98,7 +98,7 @@ internal class ProtectionSession private constructor(
             val stats = EngineStats()
             stats.recent.setEnabled(settings.recentBlockedEnabled)
             val pool = ServerPool(ServerPlan.build(settings))
-            val transport = EncryptedDnsTransport(TlsConnector(ProtectingSockets, DefaultTlsFactory()))
+            val transport = EncryptedDnsTransport(TlsConnector(ProtectingSockets, DefaultTlsFactory()), ProtectingDatagrams)
             val blocker = Blocker(rules, settings.blockSettings)
             val resolver = DnsResolver(pool, transport, blocker, stats, cache = DnsCache())
             resolver.blockMode = settings.blockMode

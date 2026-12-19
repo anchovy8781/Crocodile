@@ -3,6 +3,7 @@ package app.crocodile.crocodile_https.engine.core
 import app.crocodile.crocodile_https.engine.dns.DnsConst
 import app.crocodile.crocodile_https.engine.dns.DnsFormatException
 import app.crocodile.crocodile_https.engine.dns.DnsMessages
+import app.crocodile.crocodile_https.engine.upstream.DatagramProvider
 import app.crocodile.crocodile_https.engine.upstream.EncryptedDnsTransport
 import app.crocodile.crocodile_https.engine.upstream.TlsConnector
 import app.crocodile.crocodile_https.engine.upstream.UpstreamFailure
@@ -29,6 +30,7 @@ data class BenchmarkResult(
  */
 class ServerBenchmark(
     private val connector: TlsConnector,
+    private val datagrams: DatagramProvider? = null,
     private val rounds: Int = 4,
     private val timeoutMs: Int = 4000,
 ) {
@@ -37,7 +39,7 @@ class ServerBenchmark(
     }
 
     fun measure(server: UpstreamServer): BenchmarkResult {
-        val transport = EncryptedDnsTransport(connector)
+        val transport = EncryptedDnsTransport(connector, datagrams)
         var cold: Long? = null
         val warm = mutableListOf<Long>()
         var ok = 0
