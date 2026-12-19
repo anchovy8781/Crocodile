@@ -176,6 +176,8 @@ class DnsSettings {
     this.autoConnect = false,
     this.listAutoUpdate = false,
     this.connectionLogEnabled = false,
+    this.httpsInspection = false,
+    this.inspectionProblem,
   });
 
   factory DnsSettings.fromMap(Object? raw) {
@@ -208,6 +210,8 @@ class DnsSettings {
       autoConnect: m['autoConnect'] == true,
       listAutoUpdate: m['listAutoUpdate'] == true,
       connectionLogEnabled: m['connectionLogEnabled'] == true,
+      httpsInspection: m['httpsInspection'] == true,
+      inspectionProblem: asStringOrNull(m['inspectionProblem']),
     );
   }
 
@@ -239,6 +243,12 @@ class DnsSettings {
 
   /// Keep a local, name-free log of connection events.
   final bool connectionLogEnabled;
+
+  /// HTTPS inspection (beta) is switched on.
+  final bool httpsInspection;
+
+  /// Why inspection cannot be used with the current settings, or null.
+  final String? inspectionProblem;
 
   DnsServerConfig? get selectedCustom {
     final id = selectedCustomId;

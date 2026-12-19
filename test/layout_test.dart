@@ -41,13 +41,18 @@ void _expectNoLayoutError(WidgetTester tester, String where) {
 
 /// Every check starts from a freshly started app and goes one way only (never back), so one screen that
 /// misbehaves cannot hide or break the checks of the others.
-Future<void> _start(WidgetTester tester, Size size, double scale) async {
+Future<void> _start(
+  WidgetTester tester,
+  Size size,
+  double scale, {
+  FakeSettingsGateway? fake,
+}) async {
   tester.platformDispatcher.textScaleFactorTestValue = scale;
   addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
   await pumpApp(
     tester,
     const UnavailableVpnGateway(),
-    settingsGateway: FakeSettingsGateway(),
+    settingsGateway: fake ?? FakeSettingsGateway(),
     size: size,
   );
   _expectNoLayoutError(tester, 'home');
@@ -66,6 +71,7 @@ void main() {
     '연결 통계·서버 상태',
     '앱 정보',
     '개인정보 처리방침',
+    'HTTPS 검사 (베타)',
   ];
 
   for (final size in sizes) {
@@ -98,6 +104,61 @@ void main() {
         await tester.tap(find.byTooltip('가져오기').first);
         await settle(tester);
         _expectNoLayoutError(tester, 'import dialog');
+      });
+
+      FakeSettingsGateway inspectionFake() => FakeSettingsGateway()
+        ..caExists = true
+        ..caInstalled = true
+        ..inspectionStateWire = 'active'
+        ..captured = [
+          {
+            'id': 1,
+            'atMillis': DateTime(2026, 12, 18, 22, 7).millisecondsSinceEpoch,
+            'host': 'a-very-long-subdomain.example-hosting-service.com',
+            'method': 'GET',
+            'path': '/a/very/long/path/that/keeps/going/and/going?token=(숨김)&other=(숨김)',
+            'status': 200,
+            'reason': 'OK',
+            'requestHeaders': [
+              ['User-Agent', 'x' * 300],
+            ],
+            'responseHeaders': [
+              ['Content-Type', 'text/plain'],
+            ],
+            'requestBody': null,
+            'responseBody': 'hello ' * 100,
+            'requestBytes': 0,
+            'responseBytes': 600,
+            'completed': true,
+            'note': null,
+          },
+        ]
+        ..skippedSites = [
+          {'host': 'pinned.example.org', 'reason': 'appRejected', 'count': 3},
+        ];
+
+      testWidgets('the inspection list and an entry fit at $where', (tester) async {
+        await _start(tester, size, scale, fake: inspectionFake());
+        await _open(tester, 'HTTPS 검사 (베타)');
+        _expectNoLayoutError(tester, 'inspection screen');
+        await _reveal(tester, find.textContaining('읽은 요청 보기'));
+        await tester.tap(find.textContaining('읽은 요청 보기').first);
+        await settle(tester);
+        _expectNoLayoutError(tester, 'capture list');
+        await tester.tap(find.textContaining('a-very-long-subdomain').first);
+        await settle(tester);
+        _expectNoLayoutError(tester, 'capture detail');
+      });
+
+      testWidgets('the consent dialog fits at $where', (tester) async {
+        await _start(tester, size, scale, fake: inspectionFake());
+        await _open(tester, 'HTTPS 검사 (베타)');
+        final tile = find.widgetWithText(SwitchListTile, 'HTTPS 검사 (베타)');
+        await _reveal(tester, tile);
+        await tester.tap(tile.first);
+        await settle(tester);
+        _expectNoLayoutError(tester, 'consent dialog');
+        expect(find.text('동의하고 켜기'), findsOneWidget);
       });
 
       testWidgets('the domain editor fits at $where', (tester) async {

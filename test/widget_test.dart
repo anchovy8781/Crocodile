@@ -98,6 +98,7 @@ void main() {
     await tapText(tester, '앱 정보');
 
     expect(find.text('버전 0.1.0'), findsOneWidget);
-    expect(find.text('HTTPS 트래픽을 복호화하지 않습니다.'), findsOneWidget);
+    expect(find.text('기본 상태에서는 HTTPS 트래픽을 복호화하지 않습니다.'), findsOneWidget);
+    expect(find.textContaining('HTTPS 검사(베타)에서만'), findsOneWidget);
   });
 }

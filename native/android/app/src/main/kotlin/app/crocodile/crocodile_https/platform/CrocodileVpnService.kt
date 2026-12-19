@@ -183,8 +183,10 @@ class CrocodileVpnService : VpnService() {
                 TunnelAddresses.virtualDns(), session.resolver, sink, session.stats, session.executor,
             )
             val handler: PacketHandler = if (settings.connectionBypass) {
+                val inspection = InspectionSetup.prepare(this, settings, session)
                 val relay = RelayEngine(
-                    ProtectingConnector, sink, session.stats, RelayConfig(blockIpv6 = settings.blockIpv6, mtu = RELAY_MTU),
+                    ProtectingConnector, sink, session.stats,
+                    RelayConfig(blockIpv6 = settings.blockIpv6, mtu = RELAY_MTU, inspection = inspection),
                     onFatal = { error -> onEngineFatal(error) },
                 )
                 session.relay = relay

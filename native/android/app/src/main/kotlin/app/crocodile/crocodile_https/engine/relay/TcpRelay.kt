@@ -2,6 +2,12 @@ package app.crocodile.crocodile_https.engine.relay
 
 import app.crocodile.crocodile_https.engine.core.EngineLog
 import app.crocodile.crocodile_https.engine.core.EngineStats
+import app.crocodile.crocodile_https.engine.inspect.HttpTap
+import app.crocodile.crocodile_https.engine.inspect.InspectionConfig
+import app.crocodile.crocodile_https.engine.inspect.InspectionEnd
+import app.crocodile.crocodile_https.engine.inspect.InspectionTls
+import app.crocodile.crocodile_https.engine.inspect.KeyChain
+import app.crocodile.crocodile_https.engine.inspect.TlsInspector
 import app.crocodile.crocodile_https.engine.net.IpPacket
 import app.crocodile.crocodile_https.engine.net.IpPackets
 import app.crocodile.crocodile_https.engine.net.PacketSink
@@ -16,6 +22,9 @@ import java.security.SecureRandom
 internal enum class FlowState { CONNECTING, SYN_RCVD, ESTABLISHED, CLOSED }
 
 internal enum class HelloPhase { WAITING, COLLECTING, DONE }
+
+/** Whether a connection is looked into (the HTTPS inspection beta): decided once, from the app's first bytes. */
+internal enum class InspectState { OFF, UNDECIDED, NO, YES }
 
 internal data class FlowKey(
     val version: Int,
@@ -73,6 +82,22 @@ internal class TcpFlow(
     var reconnecting = false
     var reconnectStartedAt = 0L
 
+    // HTTPS inspection (beta). With an [inspector], [toServer] holds what the app sent (TLS records for the inspector),
+    // [upstreamQ] what goes to the real server and [downstreamQ] what came from it; [toApp] is always what goes to the app.
+    var inspectState = InspectState.OFF
+    var inspector: TlsInspector? = null
+    var upstreamQ: ByteQueue? = null
+    var downstreamQ: ByteQueue? = null
+    var appEofGiven = false
+    var serverEofGiven = false
+    var serverGone = false // the real connection ended (for an inspected flow; [serverEof] then means "send the app its FIN")
+    var skipRecorded = false
+
+    /** The queue that is written to the server, and the queue that the server's bytes are read into. */
+    val up: ByteQueue get() = upstreamQ ?: toServer
+    val down: ByteQueue get() = downstreamQ ?: toApp
+    val serverReadClosed: Boolean get() = if (inspector != null) serverGone else serverEof
+
     /** Segments that arrived ahead of a hole, kept (sorted by sequence number) until the hole is filled. */
     val ahead = ArrayList<Pending>()
     var aheadBytes = 0
@@ -112,8 +137,11 @@ internal class TcpFlow(
  * This is how a non-root VPN app can relay traffic: the kernel gives the app a connection to the (virtual)
  * server, this class plays that server, and a second connection goes to the real one.
  *
- * It never reads or changes what is carried. The only thing it does to the bytes is to send the first TLS
- * record of a connection in several TCP segments (see [ClientHelloSplitter]).
+ * Normally it never reads or changes what is carried: the only thing it does to the bytes is to send the first TLS
+ * record of a connection in several TCP segments (see [ClientHelloSplitter]). The one exception is the HTTPS
+ * inspection beta: when the user turned it on (and installed this device's own certificate), connections of the
+ * apps they chose are terminated by a [TlsInspector] and their plain content is shown to the user, in memory only.
+ * The real server is still verified in full, and any connection that cannot be inspected is relayed untouched.
  *
  * All methods must be called from ONE thread (the relay thread), which also owns the [selector]; there is no
  * locking inside. Negotiated: MSS and, when the app offers it, window scaling (no SACK or timestamps), so
@@ -128,6 +156,7 @@ internal class TcpRelay(
     private val splitHello: Boolean,
     private val mtu: Int,
     private val maxFlows: Int,
+    private val inspection: InspectionConfig? = null,
     private val random: SecureRandom = SecureRandom(),
 ) {
     private val flows = HashMap<FlowKey, TcpFlow>()
@@ -138,6 +167,10 @@ internal class TcpRelay(
     private val strategies = StrategySelector()
     private val ackQueue = ArrayList<TcpFlow>()
     private val sendScratch = ByteArray(maxOf(mtu, 1500))
+    private val inspectScratch = ByteArray(READ_CHUNK)
+
+    /** Names whose apps refused our certificate: those are passed through untouched from then on (bounded, memory only). */
+    private val notInspected = LinkedHashSet<String>()
 
     val flowCount: Int get() = flows.size
 
@@ -190,6 +223,7 @@ internal class TcpRelay(
         val flow = TcpFlow(key, ip.version, ip.src, ip.dst, seg.srcPort, seg.dstPort, channel, now)
         flow.rcvNxt = Seq.add(seg.seq, 1)
         flow.strategy = strategies.start()
+        if (inspection != null && seg.dstPort == 443 && splitHello) flow.inspectState = InspectState.UNDECIDED
         flow.peerWindow = seg.window // the window of a SYN is never scaled
         seg.windowScale?.let {
             flow.peerShift = it
@@ -338,7 +372,7 @@ internal class TcpRelay(
             if (accepted > 0 && f.toServer.put(seg.data, skip, accepted)) {
                 retain(f, seg.data, skip, accepted)
                 f.rcvNxt = Seq.add(f.rcvNxt, accepted)
-                f.acceptedFromApp += accepted
+                if (f.inspector == null) f.acceptedFromApp += accepted
             }
             if (accepted == fresh) takeAhead(f)
         }
@@ -377,7 +411,7 @@ internal class TcpRelay(
             if (take > 0 && f.toServer.put(p.data, skipBytes, take)) {
                 retain(f, p.data, skipBytes, take)
                 f.rcvNxt = Seq.add(f.rcvNxt, take)
-                f.acceptedFromApp += take
+                if (f.inspector == null) f.acceptedFromApp += take
             }
             if (take < fresh) { // no room for all of it: keep the rest for later
                 val rest = p.data.copyOfRange(skipBytes + maxOf(take, 0), p.data.size)
@@ -422,20 +456,20 @@ internal class TcpRelay(
 
     private fun readServer(f: TcpFlow, now: Long) {
         var rounds = 0
-        while (rounds++ < MAX_READS_PER_EVENT && !f.serverEof) {
-            val room = f.toApp.free
+        while (rounds++ < MAX_READS_PER_EVENT && !f.serverReadClosed) {
+            val room = f.down.free
             if (room <= 0) break
             readBuffer.clear()
             readBuffer.limit(minOf(READ_CHUNK, room))
             val n = f.channel.read(readBuffer)
             if (n < 0) {
                 if (f.readFromServer == 0L && tryRescue(f, now)) return
-                f.serverEof = true
+                if (f.inspector != null) f.serverGone = true else f.serverEof = true
                 break
             }
             if (n == 0) break
             if (!f.serverAnswered) serverAnswered(f)
-            f.toApp.put(readBuffer.array(), 0, n)
+            f.down.put(readBuffer.array(), 0, n)
             f.readFromServer += n
             f.lastActive = now
         }
@@ -469,17 +503,20 @@ internal class TcpRelay(
             f.helloOut = null
             f.helloSentAt = now
         }
-        while (f.toServer.size > 0) {
-            val n = minOf(f.toServer.size, WRITE_CHUNK)
-            f.toServer.peek(0, writeScratch, 0, n)
+        val queue = f.up
+        while (queue.size > 0) {
+            val n = minOf(queue.size, WRITE_CHUNK)
+            queue.peek(0, writeScratch, 0, n)
             val w = f.channel.write(ByteBuffer.wrap(writeScratch, 0, n))
             if (w <= 0) break
-            f.toServer.drop(w)
+            queue.drop(w)
             f.written += w
             if (w < n) break
         }
         if (f.helloLength > 0 && f.helloSentAt == 0L && f.written >= f.helloLength) f.helloSentAt = now
-        if (f.appFin && f.toServer.size == 0 && f.helloOut == null && !f.shutdownDone) {
+        val ins = f.inspector
+        val upDone = if (ins != null) ins.upstreamClosed && ins.pendingToServer() == 0 else f.appFin
+        if (upDone && queue.size == 0 && f.helloOut == null && !f.shutdownDone) {
             f.shutdownDone = true
             f.channel.shutdownOutput()
         }
@@ -492,9 +529,10 @@ internal class TcpRelay(
             f.helloPhase = HelloPhase.DONE
             return
         }
-        val size = f.toServer.size
+        val queue = f.up
+        val size = queue.size
         if (size == 0) {
-            if (f.appFin) f.helloPhase = HelloPhase.DONE
+            if (f.appFin && f.inspector == null) f.helloPhase = HelloPhase.DONE
             return
         }
         if (f.helloPhase == HelloPhase.WAITING) {
@@ -502,7 +540,7 @@ internal class TcpRelay(
             f.helloStartedAt = now
         }
         val head = minOf(size, MAX_HELLO)
-        f.toServer.peek(0, helloScratch, 0, head)
+        queue.peek(0, helloScratch, 0, head)
         val record = ClientHello.recordLength(helloScratch, head)
         when {
             record == 0 || record > MAX_HELLO -> f.helloPhase = HelloPhase.DONE // not TLS: pass it through untouched
@@ -517,7 +555,7 @@ internal class TcpRelay(
                 if (plan.splits) {
                     f.cuts = plan.cuts
                     f.helloOut = plan.bytes
-                    f.toServer.drop(record) // the planned bytes are written from [helloOut] instead
+                    queue.drop(record) // the planned bytes are written from [helloOut] instead
                     if (!f.splitCounted) {
                         f.splitCounted = true
                         stats.onRelaySplit()
@@ -531,10 +569,162 @@ internal class TcpRelay(
         }
     }
 
+    // ------------------------------------------------------------------ HTTPS inspection (beta)
+
+    /**
+     * Decides, from the app's first bytes, whether this connection is looked into. Returns false while the first TLS
+     * record is not complete yet (nothing is sent to the server in the meantime). A connection is inspected only when
+     * it starts with a complete ClientHello that names a valid host that has not refused our certificate before;
+     * everything else is relayed untouched exactly as without the option.
+     */
+    private fun decideInspection(f: TcpFlow, now: Long): Boolean {
+        val config = inspection
+        if (config == null || !config.enabled) {
+            f.inspectState = InspectState.NO
+            return true
+        }
+        val size = f.toServer.size
+        if (size == 0) {
+            if (f.appFin) {
+                f.inspectState = InspectState.NO
+                return true
+            }
+            return false
+        }
+        if (f.helloPhase == HelloPhase.WAITING) {
+            f.helloPhase = HelloPhase.COLLECTING
+            f.helloStartedAt = now
+        }
+        val head = minOf(size, MAX_HELLO)
+        f.toServer.peek(0, helloScratch, 0, head)
+        val record = ClientHello.recordLength(helloScratch, head)
+        if (record == 0 || record > MAX_HELLO) {
+            f.inspectState = InspectState.NO // not TLS
+            return true
+        }
+        if (record < 0 || record > head) {
+            if (now - f.helloStartedAt > HELLO_WAIT_MS || f.appFin) {
+                f.inspectState = InspectState.NO
+                return true
+            }
+            return false
+        }
+        val sni = ClientHello.findSni(helloScratch, record)
+        val host = sni?.let { String(helloScratch, it.hostOffset, it.hostLength, Charsets.ISO_8859_1).lowercase().trimEnd('.') }
+        if (host == null || !config.authority.canIssueFor(host) || host in notInspected) {
+            f.inspectState = InspectState.NO
+            return true
+        }
+        try {
+            val issued = config.authority.issue(host)
+            val inspector = TlsInspector(
+                host,
+                InspectionTls.serverContext(KeyChain(issued.chain, issued.key)),
+                config.upstream,
+                HttpTap(host, config.store),
+                f.serverPort,
+            )
+            f.inspector = inspector
+            f.upstreamQ = ByteQueue(UP_CAPACITY)
+            f.downstreamQ = ByteQueue(DOWN_CAPACITY)
+        } catch (e: Exception) {
+            EngineLog.error("inspection could not start; the connection is relayed untouched", e)
+            f.inspectState = InspectState.NO
+            return true
+        }
+        f.inspectState = InspectState.YES
+        // The hello the server will see is the inspector's own, so everything about "the first bytes" starts over.
+        f.helloPhase = HelloPhase.WAITING
+        f.helloStartedAt = 0
+        f.retained = null
+        f.retainedLen = 0
+        f.retainBroken = false
+        f.acceptedFromApp = 0
+        config.store.noteInspected()
+        return true
+    }
+
+    /**
+     * Moves bytes between the app's TLS records, the inspector and the server's TLS records, with limits so that a
+     * slow side slows the other down instead of filling memory. Returns true when something moved.
+     */
+    private fun pumpInspector(f: TcpFlow): Boolean {
+        val ins = f.inspector ?: return false
+        val config = inspection ?: return false
+        val downQ = f.downstreamQ ?: return false
+        var moved = false
+        if (ins.end == null) {
+            while (f.toServer.size > 0 && ins.pendingToApp() + ins.pendingToServer() < INSPECT_PENDING_MAX) {
+                val n = f.toServer.take(inspectScratch, 0, inspectScratch.size)
+                ins.fromApp(inspectScratch, 0, n)
+                moved = true
+            }
+            while (downQ.size > 0 && ins.pendingToApp() + ins.pendingToServer() < INSPECT_PENDING_MAX) {
+                val n = downQ.take(inspectScratch, 0, inspectScratch.size)
+                ins.fromServer(inspectScratch, 0, n)
+                moved = true
+            }
+            if (f.appFin && !f.appEofGiven && f.toServer.size == 0) {
+                f.appEofGiven = true
+                ins.appEof()
+                moved = true
+            }
+            if (f.serverGone && !f.serverEofGiven && downQ.size == 0) {
+                f.serverEofGiven = true
+                ins.serverEof()
+                moved = true
+            }
+            if (moved) ins.pump()
+        }
+        val upQ = f.up
+        val before = upQ.size
+        ins.drainToServer(upQ)
+        val added = upQ.size - before
+        if (added > 0) {
+            var done = 0
+            while (done < added) {
+                val n = upQ.peek(before + done, inspectScratch, 0, minOf(inspectScratch.size, added - done))
+                if (n <= 0) break
+                retainBytes(f, inspectScratch, 0, n)
+                done += n
+            }
+            f.acceptedFromApp += added
+            moved = true
+        }
+        val toAppBefore = f.toApp.size
+        ins.drainToApp(f.toApp)
+        if (f.toApp.size != toAppBefore) moved = true
+
+        val end = ins.end
+        if (end != null && !f.skipRecorded) {
+            f.skipRecorded = true
+            if (end != InspectionEnd.CLOSED) config.store.skip(ins.host, end)
+            if (end == InspectionEnd.APP_REJECTED_CERTIFICATE) {
+                // The app does not trust the certificate made on this device (most apps do not, on Android 7 and later).
+                // It ends here, with a reset like a failed connection, and the next one to this name is not inspected.
+                notInspected.remove(ins.host)
+                notInspected.add(ins.host)
+                while (notInspected.size > MAX_NOT_INSPECTED) notInspected.remove(notInspected.first())
+                abort(f, true)
+                return moved
+            }
+        }
+        if (!f.serverEof && ins.appClosed && ins.pendingToApp() == 0) {
+            f.serverEof = true // the FIN to the app follows the last of its TLS records
+            moved = true
+        }
+        return moved
+    }
+
     // ------------------------------------------------------------------ sending the hello another way
 
     /** Keeps the first bytes the app sends (at most [MAX_RETAIN]) so they can be sent again on a new connection. */
     private fun retain(f: TcpFlow, data: ByteArray, off: Int, len: Int) {
+        if (!splitHello || f.retainBroken || f.serverAnswered || len <= 0 || f.inspector != null) return
+        retainBytes(f, data, off, len)
+    }
+
+    private fun retainBytes(f: TcpFlow, data: ByteArray, off: Int, len: Int) {
         if (!splitHello || f.retainBroken || f.serverAnswered || len <= 0) return
         val used = f.retainedLen
         if (used + len > MAX_RETAIN) {
@@ -616,8 +806,8 @@ internal class TcpRelay(
         f.written = 0
         f.serverEof = false
         f.shutdownDone = false
-        f.toServer.clear()
-        f.toServer.put(saved, 0, f.retainedLen)
+        f.up.clear()
+        f.up.put(saved, 0, f.retainedLen)
         stats.onRelayFallback()
         EngineLog.warn("a connection was sent again with another hello method")
         try {
@@ -647,8 +837,24 @@ internal class TcpRelay(
         if (f.state == FlowState.CLOSED) return
         try {
             if (f.state == FlowState.ESTABLISHED || f.state == FlowState.SYN_RCVD) {
-                evaluateHello(f, now)
-                if (f.state != FlowState.CONNECTING) drainToServer(f, now)
+                if (f.inspectState == InspectState.UNDECIDED && !decideInspection(f, now)) {
+                    updateInterest(f)
+                    return // the app's first bytes are not all here yet; nothing is sent before it is known how they go
+                }
+                if (f.inspector != null) {
+                    // Each round moves what can move: app -> inspector -> server and server -> inspector -> app.
+                    var rounds = 0
+                    do {
+                        val moved = pumpInspector(f)
+                        if (f.state == FlowState.CLOSED) return
+                        evaluateHello(f, now)
+                        if (f.state != FlowState.CONNECTING) drainToServer(f, now)
+                        rounds++
+                    } while (moved && rounds < MAX_INSPECT_ROUNDS)
+                } else {
+                    evaluateHello(f, now)
+                    if (f.state != FlowState.CONNECTING) drainToServer(f, now)
+                }
             }
         } catch (e: IOException) {
             abort(f, true)
@@ -659,7 +865,7 @@ internal class TcpRelay(
             val w = availableWindow(f)
             if (w - f.advertised >= maxOf(f.mss * 2, UP_CAPACITY / 4) || (f.advertised < f.mss && w >= f.mss)) sendAck(f)
         }
-        if (f.appFin && f.finAcked && f.toServer.size == 0) {
+        if (f.appFin && f.finAcked && f.toServer.size == 0 && f.up.size == 0) {
             if (f.ackDue) sendAck(f)
             discard(f) // both directions are finished and acknowledged
             return
@@ -838,8 +1044,8 @@ internal class TcpRelay(
         if (f.state == FlowState.CONNECTING || f.reconnecting) {
             ops = SelectionKey.OP_CONNECT
         } else {
-            if (!f.serverEof && f.toApp.free > 0) ops = ops or SelectionKey.OP_READ
-            if ((f.toServer.size > 0 || f.helloOut != null) && f.helloPhase == HelloPhase.DONE && f.resumeAt == 0L) {
+            if (!f.serverReadClosed && f.down.free > 0) ops = ops or SelectionKey.OP_READ
+            if ((f.up.size > 0 || f.helloOut != null) && f.helloPhase == HelloPhase.DONE && f.resumeAt == 0L) {
                 ops = ops or SelectionKey.OP_WRITE
             }
         }
@@ -902,6 +1108,9 @@ internal class TcpRelay(
         private const val SPLIT_GAP_MS = 10L
         private const val MAX_HELLO = 16_384
         private const val MAX_WINDOW = 65_535
+        private const val INSPECT_PENDING_MAX = 65_536
+        private const val MAX_INSPECT_ROUNDS = 6
+        private const val MAX_NOT_INSPECTED = 200
 
         /** The shift that lets a 16-bit window field describe [UP_CAPACITY]. */
         private val OUR_SHIFT: Int = generateSequence(0) { it + 1 }.first { (UP_CAPACITY shr it) <= MAX_WINDOW }

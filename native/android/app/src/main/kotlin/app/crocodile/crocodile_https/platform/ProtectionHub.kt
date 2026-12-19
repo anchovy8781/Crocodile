@@ -12,6 +12,8 @@ import app.crocodile.crocodile_https.engine.core.DnsResolver
 import app.crocodile.crocodile_https.engine.core.BoundedExecutor
 import app.crocodile.crocodile_https.engine.core.TunnelEngine
 import app.crocodile.crocodile_https.engine.dns.DnsCache
+import app.crocodile.crocodile_https.engine.inspect.InspectionConfig
+import app.crocodile.crocodile_https.engine.inspect.InspectionStore
 import app.crocodile.crocodile_https.engine.relay.RelayEngine
 import app.crocodile.crocodile_https.engine.settings.AppSettings
 import app.crocodile.crocodile_https.engine.settings.ServerPlan
@@ -36,6 +38,12 @@ internal class ProtectionSession private constructor(
     /** Whether the tunnel was built with default routes for the connection bypass. Only a reconnect can change that. */
     private val tunnelBypass: Boolean,
 ) {
+    /** What the user sees about HTTPS inspection: where it stands in this session, and the readable result (memory only). */
+    val inspectionStore = InspectionStore()
+    @Volatile var inspectionConfig: InspectionConfig? = null
+    @Volatile var inspectionState: String = "off" // off | active | notReady
+    @Volatile var inspectionReason: String? = null
+
     @Volatile var relay: RelayEngine? = null
     @Volatile var device: AndroidTunDevice? = null
     @Volatile var engine: TunnelEngine? = null
@@ -48,7 +56,17 @@ internal class ProtectionSession private constructor(
         resolver.blockMode = next.blockMode
         stats.recent.setEnabled(next.recentBlockedEnabled)
         settings = next
-        return next.blockIpv6 != tunnelBlocksIpv6 || next.connectionBypass != tunnelBypass
+        // Inspection can be stopped at once (and what it kept is deleted); starting it needs a new connection,
+        // because the relay and the certificate check are set up when the protection starts.
+        val inspection = inspectionConfig
+        if (inspection != null) {
+            val want = next.inspectionActive
+            inspection.enabled = want
+            inspectionStore.recording = want
+            if (!want) inspectionStore.clear()
+        }
+        return next.blockIpv6 != tunnelBlocksIpv6 || next.connectionBypass != tunnelBypass ||
+            (next.inspectionActive && inspection == null)
     }
 
     /** Idempotent. Every step is attempted even if an earlier one fails. */
@@ -56,6 +74,11 @@ internal class ProtectionSession private constructor(
         step("stop network monitor") { monitor?.stop() }
         step("stop engine") { engine?.stop() }
         step("stop relay") { relay?.stop() }
+        step("forget what inspection kept") {
+            inspectionConfig?.enabled = false
+            inspectionStore.recording = false
+            inspectionStore.clear()
+        }
         step("close TUN") { device?.close() }
         step("stop workers") { executor.shutdownNow() }
         step("close transport") { transport.close() }

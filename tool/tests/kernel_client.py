@@ -272,6 +272,74 @@ def refused_tcp_port53(ip, port):
     fail("plain DNS over TCP to a foreign server was relayed")
 
 
+def https_get(ip, port, cafile, name, expect_len, expect_header=None):
+    """TLS 1.2/1.3 client that trusts ONLY cafile and checks the name. Proves which certificate chain the app is shown."""
+    import ssl
+    ctx = ssl.create_default_context(cafile=cafile)
+    s = connect(ip, port)
+    t = ctx.wrap_socket(s, server_hostname=name)
+    issuer = dict(x[0] for x in t.getpeercert()["issuer"])
+    request = (
+        "GET /hello?token=SECRETQ HTTP/1.1\r\nHost: %s\r\nAuthorization: Bearer SECRETX\r\n"
+        "Cookie: sid=SECRETC\r\nConnection: close\r\n\r\n" % name
+    )
+    t.sendall(request.encode())
+    got = bytearray()
+    try:
+        while True:
+            chunk = t.recv(65536)
+            if not chunk:
+                break
+            got.extend(chunk)
+    except ssl.SSLError as e:
+        if "EOF" not in str(e):
+            fail("tls error while reading: %s" % e)
+    head, _, body = bytes(got).partition(b"\r\n\r\n")
+    if not head.startswith(b"HTTP/1.1 200"):
+        fail("unexpected answer: %r" % head[:60])
+    if len(body) != int(expect_len):
+        fail("body length %d, wanted %s" % (len(body), expect_len))
+    if body != b"a" * len(body):
+        fail("body content differs")
+    print("OK https_get", len(body), t.version(), issuer.get("commonName", "?"), flush=True)
+    t.close()
+
+
+def https_refuse_then_pass(ip, port, wrong_ca, real_cert, name):
+    """First connection: the app does not trust what it is shown and must fail. Second: the relay must have stepped aside."""
+    import ssl
+    ctx = ssl.create_default_context(cafile=wrong_ca)
+    s = connect(ip, port)
+    try:
+        ctx.wrap_socket(s, server_hostname=name)
+        fail("the app accepted a certificate it does not trust")
+    except ssl.SSLCertVerificationError:
+        pass
+    except (ssl.SSLError, OSError):
+        pass
+    finally:
+        s.close()
+    time.sleep(0.3)
+    ctx2 = ssl.create_default_context(cafile=real_cert)
+    s2 = connect(ip, port)
+    t = ctx2.wrap_socket(s2, server_hostname=name)
+    cn = dict(x[0] for x in t.getpeercert()["subject"]).get("commonName", "?")
+    t.sendall(("GET /hello HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n" % name).encode())
+    data = bytearray()
+    try:
+        while True:
+            chunk = t.recv(65536)
+            if not chunk:
+                break
+            data.extend(chunk)
+    except ssl.SSLError:
+        pass
+    if not data.startswith(b"HTTP/1.1 200"):
+        fail("second connection did not reach the real server: %r" % bytes(data[:40]))
+    print("OK https_refuse_then_pass", cn, flush=True)
+    t.close()
+
+
 def main():
     scenario, ip, port = sys.argv[1], sys.argv[2], int(sys.argv[3])
     args = sys.argv[4:]
@@ -297,6 +365,10 @@ def main():
         hello_many(ip, port, args[0], args[1])
     elif scenario == "hello_then_more":
         hello_then_more(ip, port, args[0])
+    elif scenario == "https_get":
+        https_get(ip, port, args[0], args[1], args[2])
+    elif scenario == "https_refuse_then_pass":
+        https_refuse_then_pass(ip, port, args[0], args[1], args[2])
     elif scenario == "udp":
         udp(ip, port)
     elif scenario == "silent_udp":

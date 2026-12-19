@@ -10,6 +10,7 @@ import 'about_screen.dart';
 import 'apps_screen.dart';
 import 'blocking_screen.dart';
 import 'dns_servers_screen.dart';
+import 'inspection_screen.dart';
 import 'log_screen.dart';
 import 'privacy_policy_screen.dart';
 import 'stats_screen.dart';
@@ -118,7 +119,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 subtitle: const Text(
                   '통신사가 서버 이름(SNI)을 보고 사이트를 막는 경우를 피합니다. '
                   '모든 앱의 연결을 이 앱이 대신 이어 주고, 접속 첫 패킷을 나눠 보냅니다. '
-                  '통신을 복호화하지는 않지만 모든 통신이 앱을 거치므로 느려지거나 일부 앱이 '
+                  '(HTTPS 검사를 따로 켜지 않는 한) 통신을 복호화하지는 않지만 모든 통신이 앱을 거치므로 느려지거나 일부 앱이 '
                   '안 될 수 있고, 통신사에 따라 효과가 없을 수 있습니다. '
                   'QUIC(UDP 443)은 막아 브라우저가 일반 HTTPS로 연결하게 합니다. '
                   '다시 연결하면 적용됩니다.',
@@ -134,6 +135,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 trailing: const Icon(Icons.chevron_right_rounded),
                 enabled: bundle != null,
                 onTap: () => _open(AppsScreen(controller: _controller)),
+              ),
+              ListTile(
+                leading: const Icon(Icons.manage_search_rounded),
+                title: const Text('HTTPS 검사 (베타)'),
+                subtitle: Text(
+                  (settings?.httpsInspection ?? false)
+                      ? '켜짐 · 선택한 앱의 HTTPS 내용을 이 기기에서 확인'
+                      : '꺼짐 · 선택한 앱의 통신 내용을 직접 확인',
+                ),
+                trailing: const Icon(Icons.chevron_right_rounded),
+                enabled: bundle != null,
+                onTap: () => _open(InspectionScreen(controller: _controller)),
               ),
               SwitchListTile(
                 secondary: const Icon(Icons.autorenew_rounded),

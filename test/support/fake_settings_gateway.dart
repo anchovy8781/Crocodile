@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:crocodile_https/core/settings/inspection_models.dart';
 import 'package:crocodile_https/core/settings/settings_gateway.dart';
 import 'package:crocodile_https/core/settings/settings_models.dart';
 
@@ -31,6 +32,8 @@ Map<String, Object?> sampleBundleMap({
   bool autoConnect = false,
   bool listAutoUpdate = false,
   bool connectionLogEnabled = false,
+  bool httpsInspection = false,
+  String? inspectionProblem,
   String appFilterMode = 'all',
   List<String> appFilterPackages = const [],
   bool protectionActive = false,
@@ -53,6 +56,8 @@ Map<String, Object?> sampleBundleMap({
       'autoConnect': autoConnect,
       'listAutoUpdate': listAutoUpdate,
       'connectionLogEnabled': connectionLogEnabled,
+      'httpsInspection': httpsInspection,
+      'inspectionProblem': inspectionProblem,
       'appFilterMode': appFilterMode,
       'appFilterPackages': appFilterPackages,
       'recentBlockedEnabled': false,
@@ -176,6 +181,23 @@ class FakeSettingsGateway implements SettingsGateway {
   ];
   bool exportSaved = true;
   int exportCalls = 0;
+
+  // ---- HTTPS inspection
+  bool caExists = false;
+  bool caInstalled = false;
+  bool caExpired = false;
+  bool protectionRunning = true;
+  String inspectionStateWire = 'off';
+  String? inspectionReason;
+  List<Map<String, Object?>> captured = [];
+  List<Map<String, Object?>> skippedSites = [];
+  int createCaCalls = 0;
+  int deleteCaCalls = 0;
+  int clearInspectionCalls = 0;
+  int exportCaCalls = 0;
+  int openCertificateSettingsCalls = 0;
+  bool exportCaSaved = true;
+  Object? inspectionError;
   int clearLogCalls = 0;
 
   /// Thrown by the matching call when set.
@@ -299,6 +321,73 @@ class FakeSettingsGateway implements SettingsGateway {
   Future<bool> exportLog() async {
     exportCalls++;
     return exportSaved;
+  }
+
+  InspectionBundle _inspection() {
+    final settings = bundleMap['settings']! as Map;
+    return InspectionBundle.fromMap({
+      'enabled': settings['httpsInspection'] == true,
+      'problem': settings['inspectionProblem'],
+      'ca': {
+        'exists': caExists,
+        'installed': caInstalled,
+        'expired': caExpired,
+        'fingerprint': caExists ? 'AB:CD:EF:01' : null,
+        'notAfterMillis': caExists ? DateTime(2027, 12, 18).millisecondsSinceEpoch : null,
+      },
+      'running': protectionRunning,
+      'state': inspectionStateWire,
+      'reason': inspectionReason,
+      'inspectedConnections': captured.length,
+      'entries': captured,
+      'skipped': skippedSites,
+    });
+  }
+
+  @override
+  Future<InspectionBundle> loadInspection() async {
+    final error = inspectionError;
+    if (error != null) throw error;
+    return _inspection();
+  }
+
+  @override
+  Future<InspectionBundle> createInspectionCa() async {
+    createCaCalls++;
+    caExists = true;
+    caInstalled = false;
+    caExpired = false;
+    return _inspection();
+  }
+
+  @override
+  Future<InspectionBundle> deleteInspectionCa() async {
+    deleteCaCalls++;
+    caExists = false;
+    caInstalled = false;
+    final settings = Map<String, Object?>.from(bundleMap['settings']! as Map)
+      ..['httpsInspection'] = false;
+    bundleMap = {...bundleMap, 'settings': settings};
+    return _inspection();
+  }
+
+  @override
+  Future<InspectionBundle> clearInspection() async {
+    clearInspectionCalls++;
+    captured = [];
+    skippedSites = [];
+    return _inspection();
+  }
+
+  @override
+  Future<bool> exportInspectionCa() async {
+    exportCaCalls++;
+    return exportCaSaved;
+  }
+
+  @override
+  Future<void> openCertificateSettings() async {
+    openCertificateSettingsCalls++;
   }
 
   @override

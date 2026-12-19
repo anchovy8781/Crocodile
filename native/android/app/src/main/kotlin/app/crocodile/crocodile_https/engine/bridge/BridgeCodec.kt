@@ -7,6 +7,9 @@ import app.crocodile.crocodile_https.engine.core.EngineState
 import app.crocodile.crocodile_https.engine.core.RecentBlock
 import app.crocodile.crocodile_https.engine.core.StatsSnapshot
 import app.crocodile.crocodile_https.engine.dns.BlockMode
+import app.crocodile.crocodile_https.engine.inspect.CapturedExchange
+import app.crocodile.crocodile_https.engine.inspect.InspectionEnd
+import app.crocodile.crocodile_https.engine.inspect.SkippedHost
 import app.crocodile.crocodile_https.engine.settings.AppFilterMode
 import app.crocodile.crocodile_https.engine.settings.AppSettings
 import app.crocodile.crocodile_https.engine.settings.PackageNames
@@ -65,6 +68,8 @@ object BridgeCodec {
         "listAutoUpdate" to s.listAutoUpdate,
         "connectionLogEnabled" to s.connectionLogEnabled,
         "recentBlockedEnabled" to s.recentBlockedEnabled,
+        "httpsInspection" to s.httpsInspection,
+        "inspectionProblem" to s.inspectionPrerequisitesProblem,
         "userBlock" to s.userBlock,
         "userAllow" to s.userAllow,
     )
@@ -199,8 +204,45 @@ object BridgeCodec {
         }
         if (patch.containsKey("userBlock")) s = s.copy(userBlock = domains(patch["userBlock"]))
         if (patch.containsKey("userAllow")) s = s.copy(userAllow = domains(patch["userAllow"]))
+        if (patch.containsKey("httpsInspection")) {
+            val on = bool(patch, "httpsInspection")
+            if (on) s.copy(httpsInspection = true).inspectionPrerequisitesProblem?.let { throw IllegalArgumentException(it) }
+            s = s.copy(httpsInspection = on)
+        } else if (s.httpsInspection && s.inspectionPrerequisitesProblem != null) {
+            // The settings it depends on were changed: it switches itself off instead of reaching apps the user did not choose.
+            s = s.copy(httpsInspection = false)
+        }
         return s
     }
+
+    fun capturedMap(e: CapturedExchange): Map<String, Any?> = mapOf(
+        "id" to e.id,
+        "atMillis" to e.startedAtMillis,
+        "host" to e.host,
+        "method" to e.method,
+        "path" to e.path,
+        "status" to e.status,
+        "reason" to e.reason,
+        "requestHeaders" to e.requestHeaders.map { listOf(it.first, it.second) },
+        "responseHeaders" to e.responseHeaders.map { listOf(it.first, it.second) },
+        "requestBody" to e.requestBodyPreview,
+        "responseBody" to e.responseBodyPreview,
+        "requestBytes" to e.requestBytes,
+        "responseBytes" to e.responseBytes,
+        "completed" to e.completed,
+        "note" to e.note,
+    )
+
+    fun skippedMap(s: SkippedHost): Map<String, Any?> = mapOf(
+        "host" to s.host,
+        "reason" to when (s.reason) {
+            InspectionEnd.APP_REJECTED_CERTIFICATE -> "appRejected"
+            InspectionEnd.SERVER_CERTIFICATE_REJECTED -> "serverRejected"
+            InspectionEnd.ERROR -> "error"
+            InspectionEnd.CLOSED -> "closed"
+        },
+        "count" to s.count,
+    )
 
     private fun bool(m: Map<*, *>, key: String): Boolean =
         m[key] as? Boolean ?: throw IllegalArgumentException("설정 값이 올바르지 않습니다.")

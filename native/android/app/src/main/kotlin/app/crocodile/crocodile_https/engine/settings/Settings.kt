@@ -43,6 +43,12 @@ data class AppSettings(
     val connectionLogEnabled: Boolean = false,
     /** Keep a memory-only list of recently blocked names for the UI. Off by default. */
     val recentBlockedEnabled: Boolean = false,
+    /**
+     * HTTPS inspection (beta): for the apps the user selected, the relay shows the user what those apps send and receive
+     * over HTTPS, using a certificate authority made on this device that the user installs by hand. Off by default, and
+     * only possible together with the connection bypass and "only the selected apps" (see [inspectionPrerequisitesProblem]).
+     */
+    val httpsInspection: Boolean = false,
     val userBlock: List<String> = emptyList(),
     val userAllow: List<String> = emptyList(),
 ) {
@@ -52,7 +58,20 @@ data class AppSettings(
     /** Settings whose change needs the tunnel to be rebuilt (the others apply live). */
     fun needsTunnelRebuild(other: AppSettings): Boolean =
         blockIpv6 != other.blockIpv6 || connectionBypass != other.connectionBypass ||
-            appFilterMode != other.appFilterMode || effectiveApps != other.effectiveApps
+            appFilterMode != other.appFilterMode || effectiveApps != other.effectiveApps ||
+            inspectionActive != other.inspectionActive
+
+    /** Why HTTPS inspection cannot be used with these settings, or null. It never covers apps the user did not choose. */
+    val inspectionPrerequisitesProblem: String?
+        get() = when {
+            !connectionBypass -> "먼저 '접속 우회'를 켜 주세요. (검사는 우회 중계 위에서만 동작합니다)"
+            appFilterMode != AppFilterMode.ONLY || appFilterPackages.isEmpty() ->
+                "'선택한 앱만 보호'로 바꾸고 검사할 앱을 하나 이상 선택해 주세요. (모든 앱을 검사하지 않습니다)"
+            else -> null
+        }
+
+    /** Whether inspection is switched on AND allowed by the other settings. */
+    val inspectionActive: Boolean get() = httpsInspection && inspectionPrerequisitesProblem == null
 
     /** The packages that matter for the tunnel (none while every app is covered). */
     val effectiveApps: List<String> get() = if (appFilterMode == AppFilterMode.ALL) emptyList() else appFilterPackages
@@ -159,6 +178,7 @@ object SettingsCodec {
         "listAutoUpdate" to s.listAutoUpdate.toString(),
         "connectionLogEnabled" to s.connectionLogEnabled.toString(),
         "recentBlockedEnabled" to s.recentBlockedEnabled.toString(),
+        "httpsInspection" to s.httpsInspection.toString(),
         "userBlock" to s.userBlock.joinToString("\n"),
         "userAllow" to s.userAllow.joinToString("\n"),
     )
@@ -190,6 +210,7 @@ object SettingsCodec {
             listAutoUpdate = bool("listAutoUpdate", d.listAutoUpdate),
             connectionLogEnabled = bool("connectionLogEnabled", d.connectionLogEnabled),
             recentBlockedEnabled = bool("recentBlockedEnabled", d.recentBlockedEnabled),
+            httpsInspection = bool("httpsInspection", d.httpsInspection),
             userBlock = domains(m["userBlock"]),
             userAllow = domains(m["userAllow"]),
         )

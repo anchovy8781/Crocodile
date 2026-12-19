@@ -1,4 +1,5 @@
 import '../vpn/vpn_gateway.dart' show VpnGatewayException;
+import 'inspection_models.dart';
 import 'settings_models.dart';
 
 /// Boundary between the settings screens and the native engine's storage and
@@ -39,6 +40,26 @@ abstract interface class SettingsGateway {
 
   /// Opens the system "save as" screen. True when a file was written, false when the user closed it.
   Future<bool> exportLog();
+
+  // ---- HTTPS inspection (beta)
+
+  /// The certificate's state and, while the protection runs, what the inspection has read (memory only).
+  Future<InspectionBundle> loadInspection();
+
+  /// Makes a new certificate authority for this device (replacing an old one).
+  Future<InspectionBundle> createInspectionCa();
+
+  /// Deletes the authority and switches inspection off.
+  Future<InspectionBundle> deleteInspectionCa();
+
+  /// Forgets everything that inspection has read so far.
+  Future<InspectionBundle> clearInspection();
+
+  /// Saves the public certificate where the user chooses. True when a file was written.
+  Future<bool> exportInspectionCa();
+
+  /// Opens Android's security settings, where the certificate is installed.
+  Future<void> openCertificateSettings();
 }
 
 /// Used when there is no native engine: every call fails honestly.
@@ -87,4 +108,22 @@ final class UnavailableSettingsGateway implements SettingsGateway {
 
   @override
   Future<bool> exportLog() => _fail();
+
+  @override
+  Future<InspectionBundle> loadInspection() => _fail();
+
+  @override
+  Future<InspectionBundle> createInspectionCa() => _fail();
+
+  @override
+  Future<InspectionBundle> deleteInspectionCa() => _fail();
+
+  @override
+  Future<InspectionBundle> clearInspection() => _fail();
+
+  @override
+  Future<bool> exportInspectionCa() => _fail();
+
+  @override
+  Future<void> openCertificateSettings() => _fail();
 }

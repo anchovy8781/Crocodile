@@ -8,8 +8,9 @@ class AboutScreen extends StatelessWidget {
   const AboutScreen({super.key});
 
   static const List<String> _principles = [
-    'HTTPS 트래픽을 복호화하지 않습니다.',
-    'DNS 질의만 처리하며 다른 앱의 통신 내용을 가로채지 않습니다.',
+    '기본 상태에서는 HTTPS 트래픽을 복호화하지 않습니다.',
+    '직접 켠 HTTPS 검사(베타)에서만, 사용자가 고른 앱의 HTTPS 내용을 이 기기 안에서 확인합니다.',
+    '기본 상태에서는 DNS 질의만 처리하며 다른 앱의 통신 내용을 가로채지 않습니다.',
     'DNS 서버 인증서 검증을 끄지 않습니다.',
     '방문 도메인 기록을 저장하거나 전송하지 않습니다.',
   ];

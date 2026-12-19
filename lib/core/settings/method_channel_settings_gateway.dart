@@ -1,6 +1,7 @@
 import 'package:flutter/services.dart';
 
 import '../vpn/native_channels.dart';
+import 'inspection_models.dart';
 import 'map_reader.dart';
 import 'settings_gateway.dart';
 import 'settings_models.dart';
@@ -82,5 +83,39 @@ final class MethodChannelSettingsGateway implements SettingsGateway {
   Future<bool> exportLog() async {
     final m = asMap(await invokeNative(_channel, 'exportLog'), 'export result');
     return m['saved'] == true;
+  }
+
+  @override
+  Future<InspectionBundle> loadInspection() async =>
+      InspectionBundle.fromMap(await invokeNative(_channel, 'getInspection'));
+
+  @override
+  Future<InspectionBundle> createInspectionCa() async =>
+      InspectionBundle.fromMap(
+        await invokeNative(_channel, 'createInspectionCa'),
+      );
+
+  @override
+  Future<InspectionBundle> deleteInspectionCa() async =>
+      InspectionBundle.fromMap(
+        await invokeNative(_channel, 'deleteInspectionCa'),
+      );
+
+  @override
+  Future<InspectionBundle> clearInspection() async =>
+      InspectionBundle.fromMap(await invokeNative(_channel, 'clearInspection'));
+
+  @override
+  Future<bool> exportInspectionCa() async {
+    final m = asMap(
+      await invokeNative(_channel, 'exportInspectionCa'),
+      'export result',
+    );
+    return m['saved'] == true;
+  }
+
+  @override
+  Future<void> openCertificateSettings() async {
+    await invokeNative(_channel, 'openCertificateSettings');
   }
 }

@@ -2,6 +2,7 @@ package app.crocodile.crocodile_https.engine.relay
 
 import app.crocodile.crocodile_https.engine.core.EngineLog
 import app.crocodile.crocodile_https.engine.core.EngineStats
+import app.crocodile.crocodile_https.engine.inspect.InspectionConfig
 import app.crocodile.crocodile_https.engine.net.IpPackets
 import app.crocodile.crocodile_https.engine.net.PacketSink
 import java.io.IOException
@@ -22,6 +23,8 @@ class RelayConfig(
     val mtu: Int = 1500,
     val maxTcpFlows: Int = 512,
     val maxUdpFlows: Int = 256,
+    /** HTTPS inspection (beta). Null = off, which is the default: the relay then never looks inside a connection. */
+    val inspection: InspectionConfig? = null,
 )
 
 /**
@@ -30,7 +33,7 @@ class RelayConfig(
  *
  * What it does with traffic: TCP is relayed byte for byte (see [TcpRelay]), UDP datagram for datagram, and a few
  * kinds are refused on purpose (plain DNS to other servers, QUIC, addresses that cannot be relayed); see
- * [RelayPolicy]. It never decrypts or inspects anything beyond the first TLS record's server-name position.
+ * [RelayPolicy]. Unless the user turned on HTTPS inspection (beta, see [InspectionConfig]) it never decrypts or inspects anything beyond the first TLS record's server-name position.
  */
 class RelayEngine(
     connector: RemoteConnector,
@@ -41,7 +44,7 @@ class RelayEngine(
     private val clock: () -> Long = { System.nanoTime() / 1_000_000 },
 ) {
     private val selector: Selector = Selector.open()
-    private val tcp = TcpRelay(selector, connector, sink, stats, config.splitHello, config.mtu, config.maxTcpFlows)
+    private val tcp = TcpRelay(selector, connector, sink, stats, config.splitHello, config.mtu, config.maxTcpFlows, config.inspection)
     private val udp = UdpRelay(selector, connector, sink, stats, config.mtu, config.maxUdpFlows)
     private val queue = ConcurrentLinkedQueue<ByteArray>()
     private val queued = AtomicInteger()

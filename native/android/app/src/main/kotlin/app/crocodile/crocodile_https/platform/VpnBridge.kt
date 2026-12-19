@@ -53,7 +53,7 @@ internal class VpnBridge(private val activity: Activity, messenger: BinaryMessen
     private val eventChannel = EventChannel(messenger, EVENT_CHANNEL)
 
     private var pendingConnect: MethodChannel.Result? = null
-    private var pendingExport: Pair<MethodChannel.Result, String>? = null
+    private var pendingExport: PendingExport? = null
     private var askedForNotifications = false
     private var sink: EventChannel.EventSink? = null
     private var lastPushed: Map<String, Any?>? = null
@@ -81,7 +81,7 @@ internal class VpnBridge(private val activity: Activity, messenger: BinaryMessen
         detachListener()
         pendingConnect?.error("cancelled", "화면이 닫혀 요청이 취소되었습니다.", null)
         pendingConnect = null
-        pendingExport?.first?.error("cancelled", "화면이 닫혀 요청이 취소되었습니다.", null)
+        pendingExport?.result?.error("cancelled", "화면이 닫혀 요청이 취소되었습니다.", null)
         pendingExport = null
     }
 
@@ -140,6 +140,12 @@ internal class VpnBridge(private val activity: Activity, messenger: BinaryMessen
             "getLog" -> async(result, work) { logPayload() }
             "clearLog" -> async(result, work) { clearLog() }
             "exportLog" -> exportLog(result)
+            "getInspection" -> async(result, work) { inspectionPayload() }
+            "createInspectionCa" -> async(result, work) { createInspectionCa() }
+            "deleteInspectionCa" -> async(result, work) { deleteInspectionCa() }
+            "clearInspection" -> async(result, work) { clearInspection() }
+            "exportInspectionCa" -> exportInspectionCa(result)
+            "openCertificateSettings" -> openCertificateSettings(result)
             else -> result.notImplemented()
         }
     }
@@ -342,6 +348,8 @@ internal class VpnBridge(private val activity: Activity, messenger: BinaryMessen
         return logPayload()
     }
 
+    private class PendingExport(val result: MethodChannel.Result, val text: String, val label: String)
+
     /** Builds the text and lets the user choose where to save it (the system file picker; no storage permission needed). */
     private fun exportLog(result: MethodChannel.Result) {
         if (pendingExport != null) {
@@ -358,47 +366,138 @@ internal class VpnBridge(private val activity: Activity, messenger: BinaryMessen
                 "방문한 사이트 주소와 DNS 질의 내용은 기록하지 않습니다.",
             )
             val text = ConnectionLog.exportText(header)
-            main.post {
-                val name = "crocodile-network-log-" + SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date()) + ".txt"
-                val intent = Intent(Intent.ACTION_CREATE_DOCUMENT)
-                    .addCategory(Intent.CATEGORY_OPENABLE)
-                    .setType("text/plain")
-                    .putExtra(Intent.EXTRA_TITLE, name)
-                pendingExport = Pair(result, text)
-                try {
-                    @Suppress("DEPRECATION")
-                    activity.startActivityForResult(intent, REQUEST_EXPORT)
-                } catch (e: RuntimeException) {
-                    EngineLog.error("file picker failed", e)
-                    pendingExport = null
-                    result.error("failed", "파일 저장 화면을 열지 못했습니다.", null)
-                }
-            }
+            val name = "crocodile-network-log-" + SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date()) + ".txt"
+            main.post { startExport(result, text, name, "text/plain", "로그") }
+        }
+    }
+
+    private fun startExport(result: MethodChannel.Result, text: String, name: String, mime: String, label: String) {
+        if (pendingExport != null) {
+            result.error("busy", "이미 저장 화면이 열려 있습니다.", null)
+            return
+        }
+        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT)
+            .addCategory(Intent.CATEGORY_OPENABLE)
+            .setType(mime)
+            .putExtra(Intent.EXTRA_TITLE, name)
+        pendingExport = PendingExport(result, text, label)
+        try {
+            @Suppress("DEPRECATION")
+            activity.startActivityForResult(intent, REQUEST_EXPORT)
+        } catch (e: RuntimeException) {
+            EngineLog.error("file picker failed", e)
+            pendingExport = null
+            result.error("failed", "파일 저장 화면을 열지 못했습니다.", null)
         }
     }
 
     private fun finishExport(resultCode: Int, uri: Uri?) {
-        val (result, text) = pendingExport ?: return
+        val export = pendingExport ?: return
         pendingExport = null
+        val result = export.result
         if (resultCode != Activity.RESULT_OK || uri == null) {
             result.success(mapOf("saved" to false)) // the user closed the picker: not an error
             return
         }
         work.execute {
             try {
-                val bytes = text.toByteArray(Charsets.UTF_8)
+                val bytes = export.text.toByteArray(Charsets.UTF_8)
                 val out = activity.contentResolver.openOutputStream(uri, "wt") ?: throw IOException("파일을 열지 못했습니다.")
                 out.use { it.write(bytes) }
-                ConnectionLog.record(LogLevel.INFO, "로그", "파일로 저장했습니다")
+                ConnectionLog.record(LogLevel.INFO, export.label, "파일로 저장했습니다")
                 main.post { result.success(mapOf("saved" to true, "bytes" to bytes.size)) }
             } catch (e: IOException) {
-                EngineLog.warn("saving the log file failed")
+                EngineLog.warn("saving the file failed")
                 main.post { result.error("failed", "파일에 저장하지 못했습니다.", null) }
             } catch (e: RuntimeException) {
-                EngineLog.error("saving the log file crashed", e)
+                EngineLog.error("saving the file crashed", e)
                 main.post { result.error("failed", "파일에 저장하지 못했습니다.", null) }
             }
         }
+    }
+
+    // ------------------------------------------------------------------ HTTPS inspection (beta)
+
+    private fun inspectionPayload(): Map<String, Any?> {
+        val settings = SettingsStore(activity).load()
+        val ca = InspectionCaStore(activity).status()
+        val session = ProtectionHub.session
+        val store = session?.inspectionStore
+        return mapOf(
+            "enabled" to settings.httpsInspection,
+            "problem" to settings.inspectionPrerequisitesProblem,
+            "ca" to mapOf(
+                "exists" to ca.exists,
+                "installed" to ca.installed,
+                "expired" to ca.expired,
+                "fingerprint" to ca.fingerprint,
+                "notAfterMillis" to ca.notAfterMillis,
+            ),
+            "running" to (session != null),
+            "state" to (session?.inspectionState ?: "off"),
+            "reason" to session?.inspectionReason,
+            "inspectedConnections" to (store?.inspectedConnections() ?: 0L),
+            "entries" to (store?.snapshot()?.asReversed()?.map(BridgeCodec::capturedMap) ?: emptyList<Map<String, Any?>>()),
+            "skipped" to (store?.skippedHosts()?.map(BridgeCodec::skippedMap) ?: emptyList<Map<String, Any?>>()),
+        )
+    }
+
+    private fun createInspectionCa(): Map<String, Any?> {
+        InspectionCaStore(activity).create()
+        ConnectionLog.record(LogLevel.INFO, "검사", "이 기기용 검사 인증서를 새로 만들었습니다")
+        return inspectionPayload()
+    }
+
+    /** Deletes the authority and switches inspection off. The copy installed in Android's settings is the user's to remove. */
+    private fun deleteInspectionCa(): Map<String, Any?> {
+        InspectionCaStore(activity).delete()
+        val store = SettingsStore(activity)
+        val before = store.load()
+        if (before.httpsInspection) {
+            val next = before.copy(httpsInspection = false)
+            store.save(next)
+            applyLive(store, next)
+        }
+        ProtectionHub.session?.inspectionStore?.clear()
+        ConnectionLog.record(LogLevel.INFO, "검사", "검사 인증서를 삭제했습니다")
+        return inspectionPayload()
+    }
+
+    private fun clearInspection(): Map<String, Any?> {
+        ProtectionHub.session?.inspectionStore?.clear()
+        return inspectionPayload()
+    }
+
+    private fun exportInspectionCa(result: MethodChannel.Result) {
+        work.execute {
+            val pem = try {
+                InspectionCaStore(activity).pem()
+            } catch (e: RuntimeException) {
+                EngineLog.error("reading the certificate failed", e)
+                null
+            }
+            main.post {
+                if (pem == null) {
+                    result.error("invalid", "먼저 검사용 인증서를 만들어 주세요.", null)
+                } else {
+                    startExport(result, pem, "crocodile-inspection-ca.crt", "application/x-x509-ca-cert", "검사")
+                }
+            }
+        }
+    }
+
+    /** Opens Android's security settings, where the user installs the certificate ("인증서 설치"). */
+    private fun openCertificateSettings(result: MethodChannel.Result) {
+        for (action in listOf("android.settings.SECURITY_SETTINGS", "android.settings.SETTINGS")) {
+            try {
+                activity.startActivity(Intent(action))
+                result.success(null)
+                return
+            } catch (e: RuntimeException) {
+                EngineLog.warn("could not open $action")
+            }
+        }
+        result.error("failed", "설정 화면을 열지 못했습니다. 설정 앱을 직접 열어 주세요.", null)
     }
 
     // ------------------------------------------------------------------ helpers
