@@ -91,7 +91,7 @@ void main() {
     await pumpApp(
       tester,
       const UnavailableVpnGateway(),
-      size: const Size(412, 1600),
+      size: const Size(412, 2000),
     );
 
     await openSettings(tester);

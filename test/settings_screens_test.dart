@@ -9,7 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'support/fake_settings_gateway.dart';
 import 'support/pump_app.dart';
 
-const Size _tall = Size(412, 1600);
+const Size _tall = Size(412, 2000);
 
 SwitchListTile _switch(WidgetTester tester, String title) =>
     tester.widget<SwitchListTile>(find.widgetWithText(SwitchListTile, title));
